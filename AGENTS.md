@@ -9,7 +9,7 @@ An extension for the [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) cod
 - The extension is a small module set, all loaded through `index.ts` (the entry point omp loads):
   - `index.ts` — entry point: provider registration, `/login` flow, plan-gated `fetchDynamicModels`, staleness status line, re-exports for tests.
   - `constants.ts` — gateway endpoints and the `COMMAND_CODE_VERSION` pin.
-  - `messages.ts` — harness `Message[]` → gateway ModelMessage conversion (including assistant `reasoning` parts).
+  - `messages.ts` — harness `Message[]` → gateway ModelMessage conversion (assistant `reasoning` parts; `developer` messages become `user` turns).
   - `session.ts` — per-conversation session/thread identity (deterministic UUID fallback).
   - `catalog.ts` — strict parser for the gateway's CLI catalog (`GET /provider/v1/models?view=client`).
   - `discovery.ts` — catalog discovery: parse (fail-closed) → plan gate → exclusions.
@@ -129,6 +129,7 @@ Run the full gate (`bun run check`, `bun run lint`, `bun test`) and `live-smoke`
 - **Models above the account's plan are dropped at discovery**, mirroring the CLI's `evaluateModelAccess` (credits bypass, category gate, rank compare; fail open on billing failure), plus `models.yml` `excludedModels`. Premium-category models therefore only appear on Pro and above — there is no id-prefix filtering.
 - **Costs are computed locally**: the catalog's `pricing` rates (USD per 1M tokens) applied to the turn's disjoint usage buckets in `stream.ts`. The gateway reports no per-request USD on `/v1/generate`; the metered number is an upstream market estimate, not the plan's credit debits.
 - **Assistant reasoning is always echoed back** as `reasoning` parts, matching the CLI: some models (e.g. `reflection/beam:free`) 400 without it, most preserve it server-side, and the CLI sends it regardless.
+- **`developer` messages are wire `user` turns.** The ModelMessage schema has no `developer` role, and the harness emits synthetic prompts as developer messages (auto-continue after compaction, empty-stop and stream-stall continuations, todo and checkpoint reminders). Dropping them leaves the previous user prompt as the last message, so the model re-answers it; they must be converted, in place, like user turns.
 - **`authHeader: true` stays**: it documents that the wire protocol authenticates via bearer token, and the extension sets its own `Authorization` header in `streamSimple`.
 
 ## Style
