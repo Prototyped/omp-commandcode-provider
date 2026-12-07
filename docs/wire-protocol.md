@@ -1,8 +1,8 @@
-# `/alpha/generate` wire protocol
+# `/v1/generate` wire protocol
 
 Command Code does not publish an API reference for this endpoint. Everything
 here was reverse-engineered from the `command-code` npm CLI (currently verified
-against v1.88.5) and
+against v1.95.0) and
 confirmed against the live gateway. Treat it as a snapshot that can drift —
 when it breaks, re-derive from the current CLI bundle (`$(npm root -g)/command-code/dist/cli.mjs`).
 
@@ -25,7 +25,7 @@ The gateway exposes three model-traffic surfaces:
 | ------------------------------------ | --------------------------- | ------------ |
 | `POST /provider/v1/messages`         | Anthropic Messages API      | **Pro only** |
 | `POST /provider/v1/chat/completions` | OpenAI Chat Completions     | **Pro only** |
-| `POST /alpha/generate`               | Custom (CLI's own envelope) | any plan     |
+| `POST /v1/generate`                  | Custom (CLI's own envelope) | any plan     |
 
 On the **Go** plan, both `/provider/v1/*` paths return:
 
@@ -39,7 +39,7 @@ On the **Go** plan, both `/provider/v1/*` paths return:
 }
 ```
 
-`/alpha/generate` is what the `cmd` CLI itself uses for every turn, so it's not
+`/v1/generate` is what the `cmd` CLI itself uses for every turn, so it's not
 plan-gated. That's the entire reason this extension speaks the custom envelope
 instead of a standard OpenAI/Anthropic shape.
 
@@ -56,26 +56,29 @@ The CLI can also be pointed at `--local` (`http://localhost:9090`) and
 
 | Path                                  | Purpose                                                                                             |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `GET /alpha/whoami`                   | key validation, as the CLI's login does it: only a 401 rejects the key; 403 or unreachable keeps it |
+| `GET /v1/whoami`                      | key validation, as the CLI's login does it: only a 401 rejects the key; 403 or unreachable keeps it |
 | `GET /provider/v1/models?view=client` | the CLI model catalog, fetched at startup (public — answers unauthenticated)                        |
-| `GET /alpha/billing/subscriptions`    | the account plan (`data.planId`) plan gating filters against                                        |
-| `GET /alpha/billing/credits`          | credit balances; purchased/free credits bypass the plan gate (see also `docs/caching.md`)           |
+| `GET /v1/billing/subscriptions`       | the account plan (`data.planId`) plan gating filters against                                        |
+| `GET /v1/billing/credits`             | credit balances; purchased/free credits bypass the plan gate (see also `docs/caching.md`)           |
 
 The plain `GET /provider/v1/models` (no query) answers unauthenticated with a
 minimal OpenAI-style list (`id`, `name`, `context_length`,
-`supported_endpoints` only) — not the CLI's catalog. `GET /alpha/lifecycle-events`
+`supported_endpoints` only) — not the CLI's catalog. `GET /v1/lifecycle-events`
 exists but is not part of the model-traffic surface. Neither is a staleness
 signal: the router serves the identical catalog body whatever
 `x-command-code-version` says, and it has no version endpoint
-(`GET /versions` is 404).
+(`GET /versions` and `GET /v1/versions` are 404).
+
+The 1.95.0 CLI addresses the protocol under `/v1`; the gateway still answers
+the older `/alpha/*` spellings identically (live-verified 2026-12-07).
 
 The `?view=client` document carries a `catalogVersion` (a content hash, e.g.
-`d4517aa3…` as of 2026-11-07), and the gateway honors conditional GET on it:
+`08bd57a3…` as of 2026-12-07), and the gateway honors conditional GET on it:
 a request with `if-none-match: "<catalogVersion>"` gets a bare `304` when the
 document is unchanged, which is how the CLI revalidates its catalog
 (live-verified 2026-11-07).
 
-Catalog rows may carry `hidden: true` (14 such rows as of 2026-11-05); hidden
+Catalog rows may carry `hidden: true` (19 such rows as of 2026-12-07, of 131); hidden
 rows are otherwise complete — same capabilities, pricing, plan gates.
 Divergence (extension): a model selected through `models.yml` carries only
 the id the user wrote, so the extension looks that id up in the fetched
@@ -85,8 +88,9 @@ catalog and takes the wire-relevant fields from the row — `inputModalities`
 card also takes the row's `pricing` for cost metering.
 
 There is, however, a real gateway-side gate — a **floor**, not a ceiling.
-`/alpha/generate` validates `x-command-code-version` and rejects anything below
-its minimum with a 403 whose body carries the floor (0.18.10 as of 2026-10-31):
+`/v1/generate` validates `x-command-code-version` and rejects anything below
+its minimum with a 403 whose body carries the floor (0.18.10 as of
+2026-12-07); a request without the header is rejected the same way:
 
 ```json
 {
@@ -100,7 +104,7 @@ its minimum with a 403 whose body carries the floor (0.18.10 as of 2026-10-31):
 
 At and above the floor the request proceeds to body validation (400); a
 leading `v` is tolerated, and an ahead-of-server version is accepted, so the
-header is a deprecation floor, not a protocol check. `GET /alpha/whoami` and
+header is a deprecation floor, not a protocol check. `GET /v1/whoami` and
 `GET /provider/v1/models` ignore it.
 
 The header value is the npm **package version** — the CLI derives it from its
@@ -116,26 +120,32 @@ CLI treats that as "client too old").
 ## Request
 
 ```
-POST /alpha/generate
+POST /v1/generate
 Authorization: Bearer user_xxxxxxxx…
 Content-Type: application/json
-Accept: application/x-ndjson
 User-Agent: cli
 x-cli-environment: production
-x-command-code-version: 1.88.5
-x-session-id: <uuid>
+x-cli-surface: cli
+x-command-code-version: 1.95.0
 # Optional when CMD_ZDR=1:
 x-cmd-zdr: 1
+# Optional telemetry trace context:
+traceparent: 00-<trace-id>-<span-id>-01
 ```
 
-`x-session-id` is a stable per-conversation UUID, sent with the same value as
-the body's `threadId`; the gateway validates it as a strict RFC 4122 UUID. It
-keys the gateway's session state and prompt-cache affinity, so it must not
-change mid-conversation. The CLI's is its session's `crypto.randomUUID()` —
-fresh per CLI session. Divergence (extension): the value is the harness
-`sessionId` when it is UUID-shaped, else a deterministic UUID derived from the
-working directory, system prompt, and opening user message, so the same
-conversation keeps one id across harness restarts.
+`x-cli-surface` reports the client surface (`cli`, `rpc`, or `acp`) and is
+optional. The telemetry headers (`traceparent` on requests,
+`x-cmd-span-receipt` on responses) belong to the CLI's tracing pipeline and
+are not part of the model conversation.
+
+The body's `threadId` is a stable per-conversation UUID: it keys the
+gateway's session state and prompt-cache affinity, so it must not change
+mid-conversation. The gateway validates it as a strict RFC 4122 UUID. The
+CLI's is its session's `crypto.randomUUID()` — fresh per CLI session.
+Divergence (extension): the value is the harness `sessionId` when it is
+UUID-shaped, else a deterministic UUID derived from the working directory,
+system prompt, and opening user message, so the same conversation keeps one
+id across harness restarts.
 
 Body:
 
@@ -170,19 +180,20 @@ Body:
 		"reasoning_effort": "high", // optional; snake_case; see the note under the envelope
 		"stream": true // always true in practice
 	},
-	"threadId": "<uuid>" // same value as the x-session-id header
+	"threadId": "<uuid>" // CLI session UUID
 }
 ```
 
 The CLI also sends top-level `mode` (a use-mode string such as
-`"custom-agent"` for subagent turns) and `promptCache` (`"off"` on its
-internal side-requests); both are optional — the gateway accepts the body
-without them, which is what the extension sends.
+`"custom-agent"` for subagent turns), `promptCache` (`"off"` on its internal
+side-requests), and `subagent` (the driving subagent's identity on subagent
+turns); all are optional — the gateway accepts the body without them, which is
+what the extension sends.
 
 `params.reasoning_effort` (snake_case) is the per-turn effort selection. The
 CLI sends the user's pick verbatim and only picks it from the catalog's
 `reasoningEfforts` filtered through its own effort vocabulary
-(`off | low | medium | high | xhigh | max` — 1.88.5 `Vr` set), so the CLI
+(`off | low | medium | high | xhigh | max`), so the CLI
 never sends an unlisted value. The gateway, however, _does_ accept unlisted
 values — and silently disables reasoning when it gets one (measured
 2026-10-31). Divergence (extension): the harness's effort scale also has
@@ -266,6 +277,10 @@ The three message roles:
 - `toolCallId` / `toolName` (camelCase, hyphen in `tool-call` / `tool-result`),
   not Anthropic's `tool_use` / `tool_use_id` / `id`.
 - Consecutive tool results merge into one `role:"tool"` message.
+- Divergence (extension): the harness also emits `developer` messages (synthetic
+  continuations after compaction or an empty turn, and reminder injections).
+  The ModelMessage schema has no `developer` role, so they go out as
+  `role:"user"` turns, preserving their position in the history.
 - There is no image output for tool results: the CLI rides image blocks that
   accompany a tool result back as their own `role:"user"` message with
   `image` content parts, immediately after the `role:"tool"` message.

@@ -1,9 +1,9 @@
 /**
- * Plan access, ported from the CLI's `evaluateModelAccess` (1.88.5 bundle).
+ * Plan access, ported from the CLI's `evaluateModelAccess` (1.95.0 bundle).
  *
  * The gateway 403s (`MODEL_NOT_IN_PLAN`) any model above the account's plan;
  * the CLI never offers those in the first place. It fetches
- * `/alpha/billing/subscriptions` (planId) and `/alpha/billing/credits`
+ * `/v1/billing/subscriptions` (planId) and `/v1/billing/credits`
  * (purchasedCredits, freeCredits), then filters:
  *
  *   - purchased or free credits bypass the plan entirely;
@@ -15,6 +15,8 @@
  * Billing failure fails open (`fetchFailed` in the CLI's shape): an outage
  * must not empty the picker.
  */
+
+import { CREDITS_ENDPOINT, SUBSCRIPTIONS_ENDPOINT } from "./constants.ts";
 
 const PLAN_RANK = [
 	"individual-go",
@@ -85,7 +87,7 @@ function rankedAccess(planId: string, minimumPlan: string): AccessResult | undef
 }
 
 /**
- * Faithful port of the CLI's `evaluateModelAccess` (1.88.5 bundle): credits
+ * Faithful port of the CLI's `evaluateModelAccess` (1.95.0 bundle): credits
  * bypass everything; absent/unknown plan or category fails open; an absent
  * `minimumPlan` falls back to the category gate; an explicit `null` is the
  * CLI's top-tier-only gate; a known `minimumPlan` ranks against the account
@@ -135,8 +137,8 @@ export type Billing = PlanAccessInput;
 /** Fetch the account's plan state; any failure yields fetchFailed (fail open). */
 export async function fetchBilling(apiKey: string, baseUrl: string): Promise<Billing> {
 	const [subs, credits] = await Promise.all([
-		fetchJson(`${baseUrl}/alpha/billing/subscriptions`, apiKey, BILLING_TIMEOUT_MS),
-		fetchJson(`${baseUrl}/alpha/billing/credits`, apiKey, BILLING_TIMEOUT_MS),
+		fetchJson(`${baseUrl}${SUBSCRIPTIONS_ENDPOINT}`, apiKey, BILLING_TIMEOUT_MS),
+		fetchJson(`${baseUrl}${CREDITS_ENDPOINT}`, apiKey, BILLING_TIMEOUT_MS),
 	]);
 	if (subs === null || credits === null) {
 		return { planId: null, purchasedCredits: 0, freeCredits: 0, fetchFailed: true };

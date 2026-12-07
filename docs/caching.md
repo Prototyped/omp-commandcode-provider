@@ -1,6 +1,6 @@
 # Prompt caching
 
-**Short version: caching works through `/alpha/generate`, and it's big — a
+**Short version: caching works through `/v1/generate`, and it's big — a
 warm 5.4K-token prefix cost ~36× less than the cold call.** Agentic loops with
 a stable system prompt + tool definitions cache very well on this provider.
 
@@ -79,6 +79,6 @@ Real credit balance (the session meter's `usage.cost` is a local estimate
 from the catalog's `pricing` rates, not what the account is debited):
 
 ```bash
-curl -sS https://api.commandcode.ai/alpha/billing/credits \
+curl -sS https://api.commandcode.ai/v1/billing/credits \
   -H "Authorization: Bearer $COMMANDCODE_API_KEY"
 ```

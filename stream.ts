@@ -1,5 +1,5 @@
 /**
- * The /alpha/generate stream implementation: request construction, NDJSON
+ * The /v1/generate stream implementation: request construction, NDJSON
  * reader, and the event loop. Block streaming is delegated to the
  * `BlockStreams` handlers; usage, cost, and stop-reason mapping are pure
  * functions. Field-level contract: docs/wire-protocol.md.
@@ -97,7 +97,7 @@ function toolEventName(event: GatewayEvent): string {
 
 // ---- Request construction -------------------------------------------------
 
-// The /alpha/generate schema is strict — all of these fields are required.
+// The /v1/generate schema is strict — all of these fields are required.
 // We don't gather project context inside an extension, so we send neutral
 // defaults (mirroring the CLI's getEnvironmentContext shape); the gateway
 // stuffs them into the system prompt preamble and they don't affect routing.
@@ -135,15 +135,15 @@ function newAssistantMessage(model: Model<Api>): AssistantMessage {
 	};
 }
 
-function requestHeaders(apiKey: ApiKey, sessionId: string): Record<string, string> {
+function requestHeaders(apiKey: ApiKey): Record<string, string> {
 	return {
 		Authorization: `Bearer ${apiKey}`,
 		"Content-Type": "application/json",
 		Accept: "application/x-ndjson",
 		"User-Agent": "cli",
 		"x-cli-environment": "production",
+		"x-cli-surface": "cli",
 		"x-command-code-version": COMMAND_CODE_VERSION,
-		"x-session-id": sessionId,
 		...(process.env.CMD_ZDR === "1" ? { "x-cmd-zdr": "1" } : {}),
 	};
 }
@@ -462,7 +462,7 @@ function applyUsage(usage: AssistantMessage["usage"], raw: GatewayUsage): void {
 }
 
 // The stream reports usage, not USD, so cost is the catalog's `pricing`
-// rates — the same math 1.88.5 performs (`estimateCatalogCostUsd`).
+// rates — the same math 1.95.0 performs (`estimateCatalogCostUsd`).
 // Verified live: deepseek/deepseek-v4-flash (inputCost 0.15, outputCost 0.6,
 // cacheReadCost 0.003) prices a cold 762-in/1-out call at $1.149e-4, and
 // $3.964e-5 with 512 cache-read tokens.
@@ -516,7 +516,7 @@ export function streamCommandCode(
 
 			const response = await fetch(`${BASE_URL}${ENDPOINT}`, {
 				method: "POST",
-				headers: requestHeaders(apiKey, sessionId),
+				headers: requestHeaders(apiKey),
 				body: JSON.stringify(requestBody(model, context, options, sessionId)),
 				signal: options?.signal,
 			});
@@ -533,7 +533,7 @@ export function streamCommandCode(
 			let sawTerminalEvent = false;
 			// `cache-write-tokens` (top-level number) patches cacheWrite only when
 			// `finish` reported 0; `provider-metadata` supplies the Anthropic 1h
-			// cache-write split via providerMetadata. Both new in 1.88.2.
+			// cache-write split via providerMetadata.
 			let cacheWriteTokensPatch: number | undefined;
 			let cacheWrite1hTokens: number | undefined;
 
@@ -625,7 +625,7 @@ export function streamCommandCode(
 				}
 			}
 			// The session meter reads cost.total. The gateway reports no per-request
-			// USD on /alpha/generate, so the cost is the catalog rate math.
+			// USD on /v1/generate, so the cost is the catalog rate math.
 			if (cacheWrite1hTokens !== undefined) {
 				// The 1h split is a subset of cacheWrite; keep them disjoint for pi's
 				// usage shape by folding 1h into cacheWrite and pricing separately

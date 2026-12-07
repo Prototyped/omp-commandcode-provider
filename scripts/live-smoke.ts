@@ -1,5 +1,5 @@
 import { parseCatalog } from "../catalog.ts";
-import { BASE_URL, COMMAND_CODE_VERSION } from "../constants.ts";
+import { BASE_URL, COMMAND_CODE_VERSION, WHOAMI_ENDPOINT } from "../constants.ts";
 import registerCommandCode from "../index.ts";
 
 const key = process.env.CC_KEY ?? process.env.COMMANDCODE_API_KEY;
@@ -38,7 +38,7 @@ const check = (ok: boolean, label: string, detail = ""): void => {
 
 console.log(`live-smoke: pin ${COMMAND_CODE_VERSION}`);
 
-const whoami = await fetch(`${BASE_URL}/alpha/whoami`, { headers: { Authorization: `Bearer ${key}` } });
+const whoami = await fetch(`${BASE_URL}${WHOAMI_ENDPOINT}`, { headers: { Authorization: `Bearer ${key}` } });
 check(whoami.status === 200, `whoami 200`, `HTTP ${whoami.status}`);
 
 const catalogResponse = await fetch(`${BASE_URL}/provider/v1/models?view=client`, {
@@ -62,7 +62,7 @@ if (catalog.catalogVersion) {
 const realFetch = globalThis.fetch;
 let sentVersion: string | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-	if (String(input).endsWith("/alpha/generate")) {
+	if (String(input).endsWith("/v1/generate")) {
 		sentVersion = new Headers((init?.headers as HeadersInit) ?? {}).get("x-command-code-version");
 	}
 	return realFetch(input, init);

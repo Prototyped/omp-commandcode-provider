@@ -1,7 +1,7 @@
 /**
  * Command Code provider extension for omp.
  *
- * Routes requests through https://api.commandcode.ai/alpha/generate — the
+ * Routes requests through https://api.commandcode.ai/v1/generate — the
  * endpoint the `cmd` CLI itself uses, which every plan permits (the
  * /provider/v1/* OpenAI/Anthropic-compatible endpoints are Pro-gated). omp's
  * own bundled `commandcode` provider points at those, which is why this
@@ -12,7 +12,7 @@
  * (`GET /provider/v1/models?view=client`) — the same source the CLI uses.
  *
  * Authentication: `/login commandcode-alpha` (validates the key against
- * /alpha/whoami, like the CLI does), or a `models.yml` `apiKey` for the
+ * /v1/whoami, like the CLI does), or a `models.yml` `apiKey` for the
  * provider, or the COMMANDCODE_API_KEY env var as a last-resort fallback.
  * Keys are "user_..." tokens from https://commandcode.ai/settings.
  *
@@ -23,7 +23,7 @@
  */
 import type { OAuthLoginCallbacks } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { BASE_URL, COMMAND_CODE_VERSION, PROVIDER_ID } from "./constants.ts";
+import { BASE_URL, COMMAND_CODE_VERSION, PROVIDER_ID, WHOAMI_ENDPOINT } from "./constants.ts";
 import { discoverModels, KNOWN_BEHAVIOR_PROFILES } from "./discovery.ts";
 import { evaluateModelAccess, fetchBilling } from "./plan.ts";
 import { streamCommandCode } from "./stream.ts";
@@ -50,7 +50,7 @@ async function login(callbacks: OAuthLoginCallbacks): Promise<string> {
 	if (!apiKey) throw new Error("Login cancelled");
 	let response: Response | undefined;
 	try {
-		response = await fetch(`${BASE_URL}/alpha/whoami`, {
+		response = await fetch(`${BASE_URL}${WHOAMI_ENDPOINT}`, {
 			headers: { Authorization: `Bearer ${apiKey}` },
 		});
 	} catch {

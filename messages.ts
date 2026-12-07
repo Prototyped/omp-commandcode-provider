@@ -12,8 +12,14 @@
  *   assistant: { role: "assistant", content: [{ type: "text", text }, { type: "reasoning", text }, { type: "tool-call", toolCallId, toolName, input }] }
  *   tool:      { role: "tool",      content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value } }] }
  *
+ * The ModelMessage schema has no `developer` role. The harness sends synthetic
+ * prompts as developer messages (auto-continue after compaction, empty-stop and
+ * stream-stall continuations, todo and checkpoint reminders), so they go out as
+ * `role:"user"` turns; dropping them leaves the previous prompt as the last
+ * message, which the model then answers again.
+ *
  * Assistant thinking blocks ride back as `reasoning` parts, exactly like the
- * CLI (1.88.5 `toWireMessages` maps `thinking` → `{type:"reasoning"}`). Most
+ * CLI (1.95.0 `toWireMessages` maps `thinking` → `{type:"reasoning"}`). Most
  * reasoning models preserve earlier reasoning server-side, but some (e.g.
  * `reflection/beam:free`) 400 with "Missing required parameter:
  * 'messages[N].reasoning_content'" without it — so the extension always
@@ -52,7 +58,7 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 		for (let i = 0; i < messages.length; i++) {
 			const m = messages[i];
 			if (
-				m.role === "user" &&
+				(m.role === "user" || m.role === "developer") &&
 				Array.isArray(m.content) &&
 				m.content.some((b: { type?: string }) => b.type === "image")
 			) {
@@ -69,7 +75,7 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i];
-		if (msg.role === "user") {
+		if (msg.role === "user" || msg.role === "developer") {
 			const content: UserContent[] = [];
 			const hasImages =
 				Array.isArray(msg.content) && msg.content.some((b: { type?: string }) => b.type === "image");

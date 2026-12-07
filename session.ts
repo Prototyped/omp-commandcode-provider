@@ -1,10 +1,10 @@
 /**
  * Session identity.
  *
- * x-session-id and the body's threadId key the gateway's session state and
- * prompt-cache affinity, so a stable id per conversation matters for cost.
- * The gateway validates threadId as a strict RFC 4122 UUID (the CLI sends
- * its session's crypto.randomUUID()), so the fallback id is a deterministic
+ * The body's threadId keys the gateway's session state and prompt-cache
+ * affinity, so a stable id per conversation matters for cost. The gateway
+ * validates threadId as a strict RFC 4122 UUID (the CLI sends its session's
+ * crypto.randomUUID()), so the fallback id is a deterministic
  * UUID derived from the working directory, system prompt, and opening user
  * message — the same convention other omp provider extensions use (e.g. the
  * GitLab Duo provider) — so the same conversation keeps its identity across

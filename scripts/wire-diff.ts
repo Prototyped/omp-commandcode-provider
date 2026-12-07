@@ -163,13 +163,13 @@ for (const name of ANCHORS) {
 }
 
 console.log("\n== call-site object keys ==");
-const KEY_WINDOWS: { label: string; anchor: string; before: number; after: number }[] = [
-	{ label: "generate body", anchor: "/alpha/generate", before: 800, after: 6000 },
-	{ label: "catalog document", anchor: "refreshAfterSeconds", before: 600, after: 900 },
-	{ label: "reasoning effort", anchor: "reasoning_effort", before: 300, after: 700 },
+const KEY_WINDOWS: { label: string; anchors: string[]; before: number; after: number }[] = [
+	{ label: "generate body", anchors: ["/v1/generate", "/alpha/generate"], before: 800, after: 6000 },
+	{ label: "catalog document", anchors: ["refreshAfterSeconds"], before: 600, after: 900 },
+	{ label: "reasoning effort", anchors: ["reasoning_effort"], before: 300, after: 700 },
 ];
-function keysInWindow(source: string, anchor: string, before: number, after: number): Set<string> {
-	const index = source.indexOf(anchor);
+function keysInWindow(source: string, anchors: string[], before: number, after: number): Set<string> {
+	const index = anchors.reduce((found, anchor) => (found < 0 ? source.indexOf(anchor) : found), -1);
 	if (index < 0) return new Set();
 	const window = source.slice(Math.max(0, index - before), index + after);
 	const keys = new Set<string>();
@@ -177,8 +177,8 @@ function keysInWindow(source: string, anchor: string, before: number, after: num
 	return keys;
 }
 for (const window of KEY_WINDOWS) {
-	const before = keysInWindow(oldSource, window.anchor, window.before, window.after);
-	const after = keysInWindow(newSource, window.anchor, window.before, window.after);
+	const before = keysInWindow(oldSource, window.anchors, window.before, window.after);
+	const after = keysInWindow(newSource, window.anchors, window.before, window.after);
 	const same = before.size === after.size && [...before].every((key) => after.has(key));
 	if (!same) wireFinding = true;
 	console.log(`${same ? "IDENTICAL" : "DIFFERS  "} ${window.label} (${before.size} -> ${after.size})`);

@@ -606,7 +606,7 @@ test("an already-aborted signal maps to stopReason aborted", async () => {
 
 // ---- Request envelope --------------------------------------------------------------
 
-test("request body is the full /alpha/generate envelope", async () => {
+test("request body is the full /v1/generate envelope", async () => {
 	let body;
 	let headers;
 	const sessionId = "11111111-2222-4333-8444-555555555555";
@@ -637,7 +637,8 @@ test("request body is the full /alpha/generate envelope", async () => {
 	assert.equal(body.skills, null);
 	assert.equal(body.permissionMode, "standard");
 	assert.equal(body.threadId, sessionId);
-	assert.equal(headers["x-session-id"], sessionId);
+	assert.equal(headers["x-session-id"], undefined);
+	assert.equal(headers["x-cli-surface"], "cli");
 	assert.equal(headers.Authorization, "Bearer user_test");
 	assert.equal(headers["Content-Type"], "application/json");
 	assert.equal(headers.Accept, "application/x-ndjson");
@@ -749,10 +750,41 @@ test("request body is the full /alpha/generate envelope", async () => {
 	assert.equal(body.params.system, "part one\n\npart two");
 });
 
-test("x-session-id is a stable RFC 4122 UUID per conversation", async () => {
+test("developer messages are sent as user turns", async () => {
+	let body;
+	mockFetch(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjsonResponse(['{"type":"finish","finishReason":"stop"}']);
+	});
+	await collect(
+		provider.streamSimple(
+			model,
+			{
+				systemPrompt: "sys",
+				messages: [
+					{ role: "user", content: "hi" },
+					{ role: "assistant", content: [{ type: "text", text: "hello" }] },
+					{
+						role: "developer",
+						content: [{ type: "text", text: "Stopped without actionable output; continue." }],
+					},
+				],
+				tools: [],
+			},
+			{ apiKey: "user_test" },
+		),
+	);
+	assert.deepEqual(body.params.messages, [
+		{ role: "user", content: [{ type: "text", text: "hi" }] },
+		{ role: "assistant", content: [{ type: "text", text: "hello" }] },
+		{ role: "user", content: [{ type: "text", text: "Stopped without actionable output; continue." }] },
+	]);
+});
+
+test("threadId is a stable RFC 4122 UUID per conversation", async () => {
 	const seen = [];
 	mockFetch(async (_url, init) => {
-		seen.push({ sessionId: init.headers["x-session-id"], threadId: JSON.parse(init.body).threadId });
+		seen.push({ threadId: JSON.parse(init.body).threadId });
 		return ndjsonResponse([
 			'{"type":"start"}',
 			'{"type":"finish-step","finishReason":"stop","usage":{"inputTokens":1,"outputTokens":1}}',
@@ -767,9 +799,9 @@ test("x-session-id is a stable RFC 4122 UUID per conversation", async () => {
 	await collect(provider.streamSimple(model, other, { apiKey: "user_test" }));
 
 	const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-8[0-9a-f]{3}-[0-9a-f]{12}$/;
-	assert.match(seen[0].sessionId, uuid);
-	assert.equal(seen[1].sessionId, seen[0].sessionId);
-	assert.notEqual(seen[2].sessionId, seen[0].sessionId);
+	assert.match(seen[0].threadId, uuid);
+	assert.equal(seen[1].threadId, seen[0].threadId);
+	assert.notEqual(seen[2].threadId, seen[0].threadId);
 
 	// A harness-supplied sessionId wins when it is a UUID...
 	await collect(
@@ -778,11 +810,11 @@ test("x-session-id is a stable RFC 4122 UUID per conversation", async () => {
 			sessionId: "11111111-2222-4333-8444-555555555555",
 		}),
 	);
-	assert.equal(seen[3].sessionId, "11111111-2222-4333-8444-555555555555");
+	assert.equal(seen[3].threadId, "11111111-2222-4333-8444-555555555555");
 
 	// ...a non-UUID one is ignored in favor of the derived id.
 	await collect(provider.streamSimple(model, context, { apiKey: "user_test", sessionId: "not-a-uuid" }));
-	assert.equal(seen[4].sessionId, seen[0].sessionId);
+	assert.equal(seen[4].threadId, seen[0].threadId);
 
 	// Array prompt parts canonicalize the same way as the request body's
 	// joined string, so both forms of the same prompt keep one identity.
@@ -800,12 +832,9 @@ test("x-session-id is a stable RFC 4122 UUID per conversation", async () => {
 			{ apiKey: "user_test" },
 		),
 	);
-	assert.match(seen[5].sessionId, uuid);
-	assert.equal(seen[6].sessionId, seen[5].sessionId);
-	assert.notEqual(seen[5].sessionId, seen[0].sessionId);
-
-	// The body's threadId mirrors the header on every call.
-	for (const call of seen) assert.equal(call.threadId, call.sessionId);
+	assert.match(seen[5].threadId, uuid);
+	assert.equal(seen[6].threadId, seen[5].threadId);
+	assert.notEqual(seen[5].threadId, seen[0].threadId);
 });
 
 // ---- /login flow ----------------------------------------------------------------
@@ -824,7 +853,7 @@ test("login returns the trimmed key after a successful whoami check", async () =
 	});
 
 	assert.equal(key, "user_test123");
-	assert.equal(whoamiUrl, "https://api.commandcode.ai/alpha/whoami");
+	assert.equal(whoamiUrl, "https://api.commandcode.ai/v1/whoami");
 	assert.equal(whoamiAuth, "Bearer user_test123");
 });
 
@@ -1080,7 +1109,7 @@ test("a user-configured model is augmented from the catalog", async () => {
 	};
 	let body;
 	mockFetch(async (url, init) => {
-		if (!url.includes("/alpha/generate")) throw new Error(`unexpected fetch: ${url}`);
+		if (!url.includes("/v1/generate")) throw new Error(`unexpected fetch: ${url}`);
 		body = JSON.parse(init.body);
 		return ndjsonResponse([
 			'{"type":"start"}',
@@ -1184,10 +1213,10 @@ test("fetchDynamicModels filters models above the account plan", async () => {
 				catalogRow({ id: "claude-opus-5", category: "premium", minimumPlan: "individual-provider" }),
 			]);
 		}
-		if (url === "https://api.commandcode.ai/alpha/billing/subscriptions") {
+		if (url === "https://api.commandcode.ai/v1/billing/subscriptions") {
 			return Response.json({ success: true, data: { planId: "individual-go-v1", status: "active" } });
 		}
-		if (url === "https://api.commandcode.ai/alpha/billing/credits") {
+		if (url === "https://api.commandcode.ai/v1/billing/credits") {
 			return Response.json({ credits: { monthlyCredits: 8.7, purchasedCredits: 0, freeCredits: 0 } });
 		}
 		throw new Error(`unexpected fetch: ${url}`);
@@ -1590,7 +1619,7 @@ test("session_start paints the status line only when the pin is stale", async ()
 		for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 	};
 
-	mockFetch(async () => distTags({ latest: "1.89.0" }));
+	mockFetch(async () => distTags({ latest: "1.96.0" }));
 	// Returns synchronously: the harness awaits session_start handlers, so an
 	// awaited npm round-trip would delay every session start.
 	assert.equal(handlers.get("session_start")({}, ctx), undefined);
@@ -1598,10 +1627,10 @@ test("session_start paints the status line only when the pin is stale", async ()
 	assert.equal(statuses.length, 1);
 	const [key, text] = statuses[0];
 	assert.equal(key, CLI_UPDATE_STATUS_KEY);
-	assert.match(text, /1\.89\.0/);
+	assert.match(text, /1\.96\.0/);
 
 	statuses.length = 0;
-	mockFetch(async () => distTags({ latest: "1.88.1" }));
+	mockFetch(async () => distTags({ latest: "1.94.0" }));
 	await handlers.get("session_start")({}, ctx);
 	await settle();
 	assert.deepEqual(statuses, []);

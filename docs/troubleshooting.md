@@ -1,7 +1,7 @@
 # Troubleshooting
 
 Error responses you'll actually hit, what they mean, and the fix. The gateway
-returns errors in two formats depending on the surface: `/alpha/generate` uses
+returns errors in two formats depending on the surface: `/v1/generate` uses
 `{"success":false,"error":{"code","status","message"}}`; the `/provider/v1/*`
 paths use an OpenAI-style `{"error":{"message","type","code"}}`.
 
@@ -23,7 +23,7 @@ Causes, in order of likelihood:
 - The key is wrong / rotated. Verify it directly:
 
   ```bash
-  curl -sS https://api.commandcode.ai/alpha/whoami \
+  curl -sS https://api.commandcode.ai/v1/whoami \
     -H "Authorization: Bearer $COMMANDCODE_API_KEY"
   # → 200 {"success":true,"user":{…}}  means the key is good
   ```
@@ -45,16 +45,16 @@ Causes, in order of likelihood:
 ### Cause 1 — you called a Pro-gated path
 
 You hit `/provider/v1/messages` or `/provider/v1/chat/completions`, which are
-Pro-gated. This extension does **not** use those — it uses `/alpha/generate`.
+Pro-gated. This extension does **not** use those — it uses `/v1/generate`.
 If you see this, something is calling the compat endpoints directly (e.g. a
 `models.json` provider entry pointing at `https://api.commandcode.ai/provider/v1`).
 Remove that entry; let the extension own the `commandcode-alpha` provider.
 
 ### Cause 2 — the CLI version is below the gateway's floor
 
-`/alpha/generate` validates the `x-command-code-version` header and rejects
-anything below its minimum with the _same_ `upgrade_required` code, plus a
-machine-readable floor:
+`/v1/generate` validates the `x-command-code-version` header and rejects
+anything below its minimum — or with no header at all — with the _same_
+`upgrade_required` code, plus a machine-readable floor:
 
 ```json
 {
@@ -66,9 +66,9 @@ machine-readable floor:
 }
 ```
 
-The check is a floor only (0.18.10 as of 2026-10-31) — there is **no upper
+The check is a floor only (0.18.10 as of 2026-12-07) — there is **no upper
 bound**, so an ahead-of-server version is accepted, and a leading `v` is
-tolerated. `GET /alpha/whoami` and `GET /provider/v1/models` do not gate on
+tolerated. `GET /v1/whoami` and `GET /provider/v1/models` do not gate on
 it.
 
 `COMMAND_CODE_VERSION` matters beyond bookkeeping: the extension reports its
@@ -90,7 +90,7 @@ That is the cue to re-derive the protocol from the new bundle (see
 the check is advisory and never blocks startup.
 
 The check is the CLI's own updater, not an api.commandcode.ai call (`update.ts`
-mirrors the 1.88.5 bundle's `fetchVersions`/`getLatestVersion`/
+mirrors the 1.95.0 bundle's `fetchVersions`/`getLatestVersion`/
 `determineUpdateTarget`: `npm view command-code versions --json`, drop
 prereleases, semver max). `update.ts` asks npm's dist-tags document instead of
 the full packument (~90 bytes versus ~1.2 MB) and applies the same prerelease
@@ -101,7 +101,7 @@ handlers), fetches nothing from the gateway, and works before login.
 A second notice does not depend on npm: when the fetched catalog contains a
 model with a `behaviorProfile` outside the pinned CLI's known set (the set is
 listed in `AGENTS.md`'s validation map — the CLI's own "this client is too old"
-verdict, 1.88.5 `clientUpdateReason`), `index.ts` records the offending
+verdict, 1.95.0 `clientUpdateReason`), `index.ts` records the offending
 profiles at discovery and, at the next `session_start`, sets the status-line
 entry `commandcode-profile` to `Command Code: unknown behaviorProfile
 (<profiles>) — the pinned CLI <version> may be too old`. It fires even when the
@@ -176,7 +176,7 @@ before sending — see `systemPromptText()` in `session.ts` and
 
 Only relevant if you're poking `/provider/v1/messages` (Anthropic-only) by
 hand. Not produced via this extension. Anthropic models → `/messages`;
-OpenAI/OSS → `/chat/completions`; everything → `/alpha/generate` (what we use).
+OpenAI/OSS → `/chat/completions`; everything → `/v1/generate` (what we use).
 
 ## 400 — `insufficient credits`
 
@@ -193,7 +193,7 @@ OpenAI/OSS → `/chat/completions`; everything → `/alpha/generate` (what we us
 Out of credits. Check the balance:
 
 ```bash
-curl -sS https://api.commandcode.ai/alpha/billing/credits \
+curl -sS https://api.commandcode.ai/v1/billing/credits \
   -H "Authorization: Bearer $COMMANDCODE_API_KEY"
 # {"credits":{"monthlyCredits":…,"purchasedCredits":…,"freeCredits":…}}
 ```
@@ -225,8 +225,8 @@ Everything here came from the shipped CLI bundle. When something changes:
 
 ```bash
 npm i -g command-code            # get the latest CLI
-F=$(npm root -g)/command-code/dist/index.mjs
-grep -o '/alpha/[a-z/]*' "$F" | sort -u          # endpoints
+F=$(npm root -g)/command-code/dist/cli.mjs
+grep -o '/v1/[a-z/]*' "$F" | sort -u            # endpoints
 # search the bundle for the request-body construction + the message converter
 ```
 
@@ -237,7 +237,7 @@ curl -sS https://api.commandcode.ai/provider/v1/models \
   -H "Authorization: Bearer $COMMANDCODE_API_KEY"
 ```
 
-## Stream error codes (`/alpha/generate`)
+## Stream error codes (`/v1/generate`)
 
 The stream's `error` event carries `{type, message, statusCode, isRetryable}`.
 Each code means a different user action:
