@@ -134,6 +134,21 @@ tool results folded in) instead of `tool-call` / `tool-result` /
 migrates to a new message schema version, `convertMessages()` is where to fix
 it.
 
+### Tool result missing for a call
+
+```
+{"type":"error","error":{"type":"server_error","message":"Tool result is missing for tool call call_req_…_1."}}
+```
+
+The request split an assistant turn's tool results across more than one
+message. All `tool-result` parts for one assistant message must sit in the
+single `role:"tool"` message immediately after it; a `role:"user"` message
+between results hides the later ones from the gateway's pairing check. This
+is why tool-result image blocks (which have no `output` form and ride as a
+user message) are held until the whole result group has been emitted —
+`convertMessages()` does that. The harness retries the same history, so the
+error repeats until the turn is cancelled.
+
 ### Missing `reasoning_content` on an assistant turn
 
 ```

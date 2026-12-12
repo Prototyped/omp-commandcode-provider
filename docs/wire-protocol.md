@@ -276,14 +276,20 @@ The three message roles:
   `{ "type": "error-text", "value": "…" }`), **not** a raw string.
 - `toolCallId` / `toolName` (camelCase, hyphen in `tool-call` / `tool-result`),
   not Anthropic's `tool_use` / `tool_use_id` / `id`.
-- Consecutive tool results merge into one `role:"tool"` message.
+- Consecutive tool results merge into one `role:"tool"` message. Every
+  `tool-call` of an assistant turn must be answered inside that single message
+  immediately after it: a `role:"user"` message inserted between tool results
+  makes the gateway fail the request with
+  `server_error: Tool result is missing for tool call <id>` for the calls whose
+  results came after it (verified live 2026-12-12).
 - Divergence (extension): the harness also emits `developer` messages (synthetic
   continuations after compaction or an empty turn, and reminder injections).
   The ModelMessage schema has no `developer` role, so they go out as
   `role:"user"` turns, preserving their position in the history.
 - There is no image output for tool results: the CLI rides image blocks that
   accompany a tool result back as their own `role:"user"` message with
-  `image` content parts, immediately after the `role:"tool"` message.
+  `image` content parts, placed after the complete `role:"tool"` message (the
+  one carrying every result of that assistant turn).
 - Divergence (extension): for a model whose catalog `inputModalities` lack
   `"image"` (the harness default for user-configured entries is text-only —
   see the hidden-row note above), image payloads are not sent at all. Only

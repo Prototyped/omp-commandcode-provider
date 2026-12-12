@@ -9,7 +9,8 @@ An extension for the [oh-my-pi](https://github.com/can1357/oh-my-pi) (`omp`) cod
 - The extension is a small module set, all loaded through `index.ts` (the entry point omp loads):
   - `index.ts` — entry point: provider registration, `/login` flow, plan-gated `fetchDynamicModels`, staleness status line, re-exports for tests.
   - `constants.ts` — gateway endpoints and the `COMMAND_CODE_VERSION` pin.
-  - `messages.ts` — harness `Message[]` → gateway ModelMessage conversion (assistant `reasoning` parts; `developer` messages become `user` turns).
+  - `wire.ts` — the outbound wire contract: ModelMessage/envelope types, and the message-shape invariants (tool-result grouping) the gateway enforces. `requestBody` validates against it before sending.
+  - `messages.ts` — harness `Message[]` → gateway ModelMessage conversion, assembled per assistant turn (assistant message, one merged `tool` message, then result images as a user message); assistant `reasoning` parts; `developer` messages become `user` turns.
   - `session.ts` — per-conversation session/thread identity (deterministic UUID fallback).
   - `catalog.ts` — strict parser for the gateway's CLI catalog (`GET /provider/v1/models?view=client`).
   - `discovery.ts` — catalog discovery: parse (fail-closed) → plan gate → exclusions.
@@ -42,7 +43,7 @@ No build step: omp loads `index.ts` directly; its local relative imports resolve
 
 - Tests live in `test/provider.test.mjs` (bun:test). Outbound HTTP is mocked by swapping `globalThis.fetch`; NDJSON responses are built with the `ndjsonResponse` helper.
 - Before implementing a change, build the minimal test matrix from the existing suite (don't duplicate covered cases; extend existing tests over near-identical new ones). Make new tests fail first, then implement.
-- Tests must exercise observable behavior (stream events, usage/cost math, discovery mapping, converted message shapes) — not stub echoes or source text.
+- Tests must exercise observable behavior (stream events, usage/cost math, discovery mapping, converted message shapes) — not stub echoes or source text. Outbound shapes are pinned by the wire invariants (`findModelMessageViolations`) and a seeded generative-history test, not only by per-scenario fixtures.
 - Tooling tests live in `test/wire-diff.test.mjs`: the bundle tokenizer (strings, templates, regex-vs-division, comments, identifier normalization) and the token diff/hunk grouping.
 - When the wire protocol changes, verify against the **live gateway** (key: `omp token commandcode-alpha` — use it as a bash substitution, never print it; or run the harness directly: `omp --model commandcode-alpha/<model> -p "…"` — the extension is installed as a linked plugin (`omp install .`); add `-e .` only when developing without installing). Set the thinking level with `--thinking <level>`, not a `:level` suffix on `--model` (the CLI suffix form does not resolve for this provider in omp 18.14.1; the config `modelRoles` parser is a different code path — do not assume the two parse identically). Model ids containing a colon (e.g. `reflection/beam:free`) cannot be referenced via `--model` at all — select them with `/model` in the TUI. A live smoke test is part of "done" for any protocol change, not just the unit suite.
 
