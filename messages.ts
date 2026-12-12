@@ -12,6 +12,13 @@
  *   assistant: { role: "assistant", content: [{ type: "text", text }, { type: "reasoning", text }, { type: "tool-call", toolCallId, toolName, input }] }
  *   tool:      { role: "tool",      content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value } }] }
  *
+ * Grouping is by turn, not by message: a harness assistant message opens a
+ * turn, the toolResult messages that follow it fill that turn's single
+ * `role:"tool"` message, and any images those results carry ride in one
+ * `role:"user"` message after it. The gateway validates exactly this unit
+ * (wire.ts `findModelMessageViolations`), so the grouping is emitted as a
+ * unit rather than reconstructed from flat-list adjacency.
+ *
  * The ModelMessage schema has no `developer` role. The harness sends synthetic
  * prompts as developer messages (auto-continue after compaction, empty-stop and
  * stream-stall continuations, todo and checkpoint reminders), so they go out as
@@ -26,28 +33,24 @@
  * sends the parts, matching the CLI.
  */
 import type { Message } from "@oh-my-pi/pi-ai";
+import type {
+	ModelMessage,
+	WireAssistantMessage,
+	WireImagePart,
+	WireTextPart,
+	WireToolCallPart,
+	WireToolResultPart,
+} from "./wire.ts";
 
-type UserContent = { type: "text"; text: string } | { type: "image"; image: string; mediaType?: string };
+type UserContent = WireTextPart | WireImagePart;
 
-type AssistantContent =
-	| { type: "text"; text: string }
-	| { type: "reasoning"; text: string }
-	| { type: "tool-call"; toolCallId: string; toolName: string; input: Record<string, unknown> };
-
-type ToolContent = {
-	type: "tool-result";
-	toolCallId: string;
-	toolName: string;
-	output: { type: "text"; value: string } | { type: "error-text"; value: string };
+type ToolTurn = {
+	results: WireToolResultPart[];
+	attachments: UserContent[];
 };
 
-type CmdMessage =
-	| { role: "user"; content: UserContent[] }
-	| { role: "assistant"; content: AssistantContent[] }
-	| { role: "tool"; content: ToolContent[] };
-
-export function convertMessages(messages: Message[], textOnly = false): CmdMessage[] {
-	const out: CmdMessage[] = [];
+export function convertMessages(messages: Message[], textOnly = false): ModelMessage[] {
+	const out: ModelMessage[] = [];
 	// Track tool call names by id so tool-result messages can fill `toolName`
 	const toolNameById = new Map<string, string>();
 
@@ -73,9 +76,22 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 		}
 	}
 
+	// A turn's tool results must reach the wire in one `role:"tool"` message,
+	// and tool-result images (which have no tool-result output form) must come
+	// after all of them: the gateway pairs every tool call against that single
+	// adjacent message and reports the rest as missing otherwise.
+	let turn: ToolTurn | null = null;
+	const flushTurn = () => {
+		if (!turn) return;
+		if (turn.results.length > 0) out.push({ role: "tool", content: turn.results });
+		if (turn.attachments.length > 0) out.push({ role: "user", content: turn.attachments });
+		turn = null;
+	};
+
 	for (let i = 0; i < messages.length; i++) {
 		const msg = messages[i];
 		if (msg.role === "user" || msg.role === "developer") {
+			flushTurn();
 			const content: UserContent[] = [];
 			const hasImages =
 				Array.isArray(msg.content) && msg.content.some((b: { type?: string }) => b.type === "image");
@@ -107,7 +123,8 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 			}
 			if (content.length > 0) out.push({ role: "user", content });
 		} else if (msg.role === "assistant") {
-			const content: AssistantContent[] = [];
+			flushTurn();
+			const content: WireAssistantMessage["content"] = [];
 			for (const block of msg.content) {
 				if (block.type === "text") {
 					if (block.text) content.push({ type: "text", text: block.text });
@@ -115,12 +132,13 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 					if (block.thinking) content.push({ type: "reasoning", text: block.thinking });
 				} else if (block.type === "toolCall") {
 					toolNameById.set(block.id, block.name);
-					content.push({
+					const call: WireToolCallPart = {
 						type: "tool-call",
 						toolCallId: block.id,
 						toolName: block.name,
 						input: block.arguments ?? {},
-					});
+					};
+					content.push(call);
 				}
 			}
 			if (content.length > 0) out.push({ role: "assistant", content });
@@ -129,46 +147,39 @@ export function convertMessages(messages: Message[], textOnly = false): CmdMessa
 				.filter((c): c is { type: "text"; text: string } => c.type === "text")
 				.map((c) => c.text)
 				.join("");
-			const images: UserContent[] = msg.content
-				.filter((c): c is { type: "image"; data: string; mimeType: string } => c.type === "image")
-				.map((c) => ({ type: "image", image: `data:${c.mimeType};base64,${c.data}`, mediaType: c.mimeType }));
-			const block: ToolContent = {
+			const block: WireToolResultPart = {
 				type: "tool-result",
 				toolCallId: msg.toolCallId,
 				toolName: toolNameById.get(msg.toolCallId) ?? msg.toolName ?? "unknown",
 				output: { type: msg.isError ? "error-text" : "text", value: text },
 			};
-			// Merge consecutive tool-result messages into one role:"tool" message
-			const last = out[out.length - 1];
-			if (last && last.role === "tool") {
-				last.content.push(block);
-			} else {
-				out.push({ role: "tool", content: [block] });
-			}
-			// The ModelMessage schema has no image output for tool results — the
-			// CLI does the same: image blocks ride back as their own user message.
-			if (images.length > 0) {
+			if (!turn) turn = { results: [], attachments: [] };
+			const activeTurn = turn;
+			activeTurn.results.push(block);
+			const images = msg.content.filter(
+				(c): c is { type: "image"; data: string; mimeType: string } => c.type === "image",
+			);
+			images.forEach((c, index) => {
 				if (!textOnly) {
-					out.push({ role: "user", content: images });
+					activeTurn.attachments.push({
+						type: "image",
+						image: `data:${c.mimeType};base64,${c.data}`,
+						mediaType: c.mimeType,
+					});
+				} else if (i === lastImageMsgIdx) {
+					activeTurn.attachments.push({
+						type: "text",
+						text: `<attached_image index="${index}" mediaType="${c.mimeType}" />`,
+					});
 				} else {
-					const isLastImage = i === lastImageMsgIdx;
-					const imgContent: UserContent[] = [];
-					if (isLastImage) {
-						images.forEach((img, idx) => {
-							const mt = (img as { mediaType?: string }).mediaType ?? "image";
-							imgContent.push({
-								type: "text",
-								text: `<attached_image index="${idx}" mediaType="${mt}" />`,
-							});
-						});
-					}
-					if (imgContent.length === 0) {
-						imgContent.push({ type: "text", text: "[image omitted: the active model is text-only]" });
-					}
-					out.push({ role: "user", content: imgContent });
+					activeTurn.attachments.push({
+						type: "text",
+						text: "[image omitted: the active model is text-only]",
+					});
 				}
-			}
+			});
 		}
 	}
+	flushTurn();
 	return out;
 }

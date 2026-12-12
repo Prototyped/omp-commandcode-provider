@@ -6,8 +6,10 @@ import path from "node:path";
 import { COMMAND_CODE_VERSION } from "../constants.ts";
 import { getCatalogModelById, hasUnknownBehaviorProfile } from "../discovery.ts";
 import registerCommandCode, {
+	assertModelMessages,
 	convertMessages,
 	evaluateModelAccess,
+	findModelMessageViolations,
 	parseCatalog,
 	readExcludedModels,
 } from "../index.ts";
@@ -1411,25 +1413,182 @@ test("convertMessages stripsImages: tool-result images follow the same rules", (
 		],
 		true,
 	);
-	// Each image-bearing toolResult still gets its own placeholder user message
-	// (the schema has no tool-result image output); older ones carry the
-	// omission marker.
+	// Images from the whole tool-result group ride in one user message after
+	// the single tool message; older ones carry the omission marker.
 	assert.deepEqual(
 		out2.map((m) => m.role),
-		["user", "assistant", "tool", "user", "tool", "user"],
+		["user", "assistant", "tool", "user"],
 	);
 	assert.deepEqual(out2[2].content, [
 		{ type: "tool-result", toolCallId: "c1", toolName: "view_image", output: { type: "text", value: "old" } },
+		{ type: "tool-result", toolCallId: "c2", toolName: "view_image", output: { type: "text", value: "new" } },
 	]);
 	assert.deepEqual(out2[3].content, [
 		{ type: "text", text: "[image omitted: the active model is text-only]" },
-	]);
-	assert.deepEqual(out2[4].content, [
-		{ type: "tool-result", toolCallId: "c2", toolName: "view_image", output: { type: "text", value: "new" } },
-	]);
-	assert.deepEqual(out2[5].content, [
 		{ type: "text", text: `<attached_image index="0" mediaType="image/png" />` },
 	]);
+});
+
+test("convertMessages keeps every tool result in the tool message before the image user turn", () => {
+	const out = convertMessages([
+		{ role: "user", content: "go" },
+		{
+			role: "assistant",
+			content: [
+				{ type: "toolCall", id: "c1", name: "view_image", arguments: {} },
+				{ type: "toolCall", id: "c2", name: "bash", arguments: {} },
+			],
+		},
+		{
+			role: "toolResult",
+			toolCallId: "c1",
+			toolName: "view_image",
+			isError: false,
+			content: [
+				{ type: "text", text: "img" },
+				{ type: "image", data: "AA==", mimeType: "image/png" },
+			],
+		},
+		{
+			role: "toolResult",
+			toolCallId: "c2",
+			toolName: "bash",
+			isError: false,
+			content: [{ type: "text", text: "ok" }],
+		},
+	]);
+	assert.deepEqual(
+		out.map((m) => m.role),
+		["user", "assistant", "tool", "user"],
+	);
+	assert.deepEqual(
+		out[2].content.map((c) => c.toolCallId),
+		["c1", "c2"],
+	);
+	assert.deepEqual(out[3].content, [
+		{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" },
+	]);
+});
+
+test("the wire validator rejects tool results split by a user message", () => {
+	const calls = [
+		{ type: "tool-call", toolCallId: "c1", toolName: "a", input: {} },
+		{ type: "tool-call", toolCallId: "c2", toolName: "b", input: {} },
+	];
+	const r1 = {
+		type: "tool-result",
+		toolCallId: "c1",
+		toolName: "a",
+		output: { type: "text", value: "x" },
+	};
+	const r2 = {
+		type: "tool-result",
+		toolCallId: "c2",
+		toolName: "b",
+		output: { type: "text", value: "y" },
+	};
+	const split = [
+		{ role: "user", content: [{ type: "text", text: "go" }] },
+		{ role: "assistant", content: calls },
+		{ role: "tool", content: [r1] },
+		{
+			role: "user",
+			content: [{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" }],
+		},
+		{ role: "tool", content: [r2] },
+	];
+	const problems = findModelMessageViolations(split);
+	assert.match(problems.join("\n"), /tool result missing for tool call c2/);
+	assert.match(problems.join("\n"), /tool results not preceded by an assistant message/);
+	assert.throws(() => assertModelMessages(split), /not wire-valid/);
+
+	// The same turn with every result in the single adjacent tool message is valid.
+	assert.deepEqual(
+		findModelMessageViolations([
+			{ role: "user", content: [{ type: "text", text: "go" }] },
+			{ role: "assistant", content: calls },
+			{ role: "tool", content: [r1, r2] },
+			{
+				role: "user",
+				content: [{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" }],
+			},
+		]),
+		[],
+	);
+});
+
+test("convertMessages emits wire-valid histories for generated conversations", () => {
+	let seed = 0x2f6e2b1;
+	const rand = () => {
+		seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+		return seed / 0x7fffffff;
+	};
+	let callSeq = 0;
+	const image = () => ({ type: "image", data: "AA==", mimeType: "image/png" });
+	const history = () => {
+		const messages = [];
+		const count = 1 + Math.floor(rand() * 6);
+		for (let m = 0; m < count; m++) {
+			if (rand() < 0.35) {
+				const role = rand() < 0.2 ? "developer" : "user";
+				if (rand() < 0.5) {
+					messages.push({ role, content: `prompt ${m}` });
+				} else {
+					const content = [{ type: "text", text: `prompt ${m}` }];
+					if (rand() < 0.4) content.push(image());
+					messages.push({ role, content });
+				}
+				continue;
+			}
+			const content = [];
+			if (rand() < 0.5) content.push({ type: "thinking", thinking: "hmm" });
+			if (rand() < 0.7) content.push({ type: "text", text: `reply ${m}` });
+			const results = [];
+			const calls = Math.floor(rand() * 3);
+			for (let c = 0; c < calls; c++) {
+				const id = `c${callSeq++}`;
+				content.push({ type: "toolCall", id, name: "tool", arguments: { n: c } });
+				const blocks = [{ type: "text", text: `result ${c}` }];
+				if (rand() < 0.4) blocks.push(image());
+				if (rand() < 0.15) blocks.push({ ...image(), data: "BB==" });
+				results.push({
+					role: "toolResult",
+					toolCallId: id,
+					toolName: "tool",
+					isError: rand() < 0.1,
+					content: blocks,
+				});
+			}
+			if (content.length === 0) content.push({ type: "text", text: `reply ${m}` });
+			messages.push({ role: "assistant", content });
+			messages.push(...results);
+		}
+		return messages;
+	};
+
+	for (let iteration = 0; iteration < 250; iteration++) {
+		const messages = history();
+		for (const textOnly of [false, true]) {
+			const converted = convertMessages(messages, textOnly);
+			assert.deepEqual(
+				findModelMessageViolations(converted),
+				[],
+				`iteration ${iteration} textOnly=${textOnly}: ${JSON.stringify(converted)}`,
+			);
+			for (let i = 0; i < converted.length; i++) {
+				const message = converted[i];
+				if (message.role !== "assistant") continue;
+				const calls = message.content.filter((p) => p.type === "tool-call").map((p) => p.toolCallId);
+				if (calls.length === 0) continue;
+				const next = converted[i + 1];
+				assert.equal(next.role, "tool");
+				assert.deepEqual(
+					next.content.map((p) => p.toolCallId),
+					calls,
+				);
+			}
+		}
+	}
 });
 
 test("convertMessages maps a full conversation: strings, images, tool calls, error results, merges", () => {

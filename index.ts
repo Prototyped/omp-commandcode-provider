@@ -17,7 +17,8 @@
  * Keys are "user_..." tokens from https://commandcode.ai/settings.
  *
  * Wire contract (envelope, NDJSON events, usage mapping): docs/wire-protocol.md.
- * Modules: messages.ts (harness Message→ModelMessage conversion), session.ts
+ * Modules: wire.ts (ModelMessage/envelope types and message-shape
+ * invariants), messages.ts (harness Message→ModelMessage conversion), session.ts
  * (per-conversation identity), catalog.ts (catalog parser), discovery.ts
  * (catalog → harness models), plan.ts (plan gating), stream.ts (the stream).
  */
@@ -36,6 +37,7 @@ export { readExcludedModels } from "./exclusions.ts";
 export { convertMessages } from "./messages.ts";
 export { evaluateModelAccess } from "./plan.ts";
 export { CLI_UPDATE_STATUS_KEY, checkCliUpdate, cliUpdateStatusText, pickLatestStable } from "./update.ts";
+export { assertModelMessages, findModelMessageViolations } from "./wire.ts";
 
 // Mirrors the Command Code CLI's API-key login: only an explicit 401
 // rejects the key; a 403 or an unreachable endpoint keeps it.

@@ -20,6 +20,7 @@ import { BASE_URL, COMMAND_CODE_VERSION, ENDPOINT, PROVIDER_ID } from "./constan
 import { getCatalogModelById } from "./discovery.ts";
 import { convertMessages } from "./messages.ts";
 import { deriveSessionId, systemPromptText } from "./session.ts";
+import { assertModelMessages, type GenerateRequest } from "./wire.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -101,7 +102,7 @@ function toolEventName(event: GatewayEvent): string {
 // We don't gather project context inside an extension, so we send neutral
 // defaults (mirroring the CLI's getEnvironmentContext shape); the gateway
 // stuffs them into the system prompt preamble and they don't affect routing.
-function staticConfig() {
+function staticConfig(): GenerateRequest["config"] {
 	return {
 		workingDir: process.cwd(),
 		date: new Date().toISOString().slice(0, 10),
@@ -182,7 +183,7 @@ function requestBody(
 	context: Context,
 	options: SimpleStreamOptions | undefined,
 	sessionId: string,
-): Record<string, unknown> {
+): GenerateRequest {
 	const tools = (context.tools ?? []).map((t) => ({
 		name: t.name,
 		description: t.description,
@@ -232,6 +233,12 @@ function requestBody(
 		}
 	}
 
+	// Invalid histories are rejected by the gateway with an opaque
+	// server_error that the harness retries; fail locally with the violated
+	// rule instead (wire.ts documents them).
+	const messages = convertMessages(context.messages, textOnly);
+	assertModelMessages(messages);
+
 	return {
 		config: staticConfig(),
 		memory: "",
@@ -241,7 +248,7 @@ function requestBody(
 		params: {
 			model: model.id,
 			system: systemPromptText(context.systemPrompt),
-			messages: convertMessages(context.messages, textOnly),
+			messages,
 			tools,
 			max_tokens: options?.maxTokens ?? model.maxTokens ?? 8192,
 			...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
