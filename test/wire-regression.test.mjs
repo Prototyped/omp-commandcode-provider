@@ -661,7 +661,7 @@ test("request body: reasoning passes through without a catalog effort list", asy
 	await drain(
 		{ systemPrompt: "", messages: [] },
 		{ apiKey: "k", reasoning: "high" },
-		{ ...model, thinking: undefined },
+		{ ...model, id: "test/no-catalog-row", thinking: undefined },
 	);
 	assert.equal(body.params.reasoning_effort, "high");
 	assert.equal(body.params.max_tokens, model.maxTokens);
@@ -674,7 +674,11 @@ test("request body: unknown efforts rank as medium and all-off lists send nothin
 		return ndjson(['{"type":"finish"}']);
 	});
 	const runEffort = async (thinking, reasoning) => {
-		await drain({ systemPrompt: "", messages: [] }, { apiKey: "k", reasoning }, { ...model, thinking });
+		await drain(
+			{ systemPrompt: "", messages: [] },
+			{ apiKey: "k", reasoning },
+			{ ...model, id: "test/no-catalog-row", thinking },
+		);
 		return body.params.reasoning_effort;
 	};
 	assert.equal(await runEffort({ mode: "effort", efforts: ["low", "high"] }, "weird"), "low");
@@ -884,7 +888,7 @@ test("request body: a model without input modalities is treated as text-only", a
 			],
 		},
 		{ apiKey: "k" },
-		textOnlyModel,
+		{ ...textOnlyModel, id: "test/no-catalog-row" },
 	);
 	assert.deepEqual(body.params.messages[0].content, [
 		{ type: "text", text: "look" },
