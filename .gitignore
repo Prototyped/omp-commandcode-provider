@@ -9,3 +9,4 @@ dist/
 commandcode-api-key.txt
 .env
 .env.local
+.nyc_output/

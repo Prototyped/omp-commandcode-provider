@@ -41,7 +41,8 @@
 		"format": "biome format --write .",
 		"test": "bun test",
 		"wire-diff": "bun scripts/wire-diff.ts",
-		"live-smoke": "bun scripts/live-smoke.ts"
+		"live-smoke": "bun scripts/live-smoke.ts",
+		"coverage:branches": "BRANCH_COVERAGE=1 bun test && nyc report --temp-dir .nyc_output --reporter=text && nyc check-coverage --temp-dir .nyc_output --branches=98 --lines=95 --functions=95"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "^2.6.4",
@@ -49,6 +50,8 @@
 		"@oh-my-pi/pi-coding-agent": "^18.14.0",
 		"@types/js-yaml": "^4.0.9",
 		"@types/node": "^22.15.29",
+		"bun-plugin-istanbul": "^1.1.1",
+		"nyc": "^18.0.0",
 		"tsrs": "0.16.0-ts7.1.0-dev.20260929",
 		"typescript": "^5.9.2"
 	},

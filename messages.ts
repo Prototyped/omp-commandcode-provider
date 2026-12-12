@@ -83,7 +83,7 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 	let turn: ToolTurn | null = null;
 	const flushTurn = () => {
 		if (!turn) return;
-		if (turn.results.length > 0) out.push({ role: "tool", content: turn.results });
+		out.push({ role: "tool", content: turn.results });
 		if (turn.attachments.length > 0) out.push({ role: "user", content: turn.attachments });
 		turn = null;
 	};
@@ -101,7 +101,7 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 			} else {
 				for (const block of msg.content) {
 					if (block.type === "text") content.push({ type: "text", text: block.text });
-					else if (block.type === "image") {
+					else {
 						if (!textOnly) {
 							content.push({
 								type: "image",
@@ -136,13 +136,13 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 						type: "tool-call",
 						toolCallId: block.id,
 						toolName: block.name,
-						input: block.arguments ?? {},
+						input: block.arguments,
 					};
 					content.push(call);
 				}
 			}
 			if (content.length > 0) out.push({ role: "assistant", content });
-		} else if (msg.role === "toolResult") {
+		} else {
 			const text = msg.content
 				.filter((c): c is { type: "text"; text: string } => c.type === "text")
 				.map((c) => c.text)
@@ -150,7 +150,7 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 			const block: WireToolResultPart = {
 				type: "tool-result",
 				toolCallId: msg.toolCallId,
-				toolName: toolNameById.get(msg.toolCallId) ?? msg.toolName ?? "unknown",
+				toolName: toolNameById.get(msg.toolCallId) ?? msg.toolName,
 				output: { type: msg.isError ? "error-text" : "text", value: text },
 			};
 			if (!turn) turn = { results: [], attachments: [] };

@@ -132,6 +132,20 @@ test("wire shape: empty assistant text and reasoning are dropped, calls kept", (
 	assertWireValid(out, "shape");
 });
 
+test("wire shape: unsupported assistant blocks are dropped", () => {
+	const out = convertMessages([
+		{ role: "user", content: "go" },
+		{
+			role: "assistant",
+			content: [
+				{ type: "redacted_thinking", data: "x" },
+				{ type: "text", text: "kept" },
+			],
+		},
+	]);
+	assert.deepEqual(out[1].content, [{ type: "text", text: "kept" }]);
+});
+
 test("wire shape: developer turns go out as user turns in place", () => {
 	const out = convertMessages([
 		{ role: "user", content: "hi" },
@@ -415,4 +429,478 @@ test("request body: a turn with an image result and a later call is wire-valid",
 		["user", "assistant", "tool", "user"],
 	);
 	assertWireValid(body.params.messages, "request body");
+});
+
+// ---- Stream parsing, error mapping and usage fallbacks ----------------------
+
+function ndjson(lines) {
+	return new Response(lines.join("\n"), {
+		status: 200,
+		headers: { "content-type": "application/x-ndjson" },
+	});
+}
+
+async function drain(context, options, override) {
+	const events = [];
+	const stream = provider.streamSimple(
+		override ?? model,
+		context ?? { systemPrompt: "", messages: [], tools: [] },
+		options ?? { apiKey: "user_test" },
+	);
+	for await (const event of stream) events.push(event);
+	return events;
+}
+
+async function run(mockImpl, { context, options, model: override } = {}) {
+	globalThis.fetch = mock(mockImpl);
+	return drain(context, options, override);
+}
+
+async function runLines(lines, ctx, options, override) {
+	return run(async () => ndjson(lines), { context: ctx, options, model: override });
+}
+
+const errors = (events) => events.filter((event) => event.type === "error");
+const firstError = (events) => errors(events)[0].error;
+const done = (events) => events.find((event) => event.type === "done");
+
+test("stream parsing: non-object, empty and typeless frames are ignored", async () => {
+	const events = await runLines(["null", "42", '"str"', '{"type":""}', '{"type":"finish"}']);
+	assert.equal(done(events).reason, "stop");
+});
+
+test("stream parsing: a final frame without a trailing newline is parsed", async () => {
+	globalThis.fetch = mock(
+		async () =>
+			new Response('{"type":"finish","finishReason":"length"}', {
+				status: 200,
+				headers: { "content-type": "application/x-ndjson" },
+			}),
+	);
+	const events = [];
+	for await (const event of provider.streamSimple(
+		model,
+		{ systemPrompt: "", messages: [] },
+		{ apiKey: "k" },
+	)) {
+		events.push(event);
+	}
+	assert.equal(done(events).reason, "length");
+});
+
+test("stream parsing: malformed frames report the line and a bounded preview", async () => {
+	const short = await runLines(['{"type":"finish"}', "{not json"]);
+	assert.match(firstError(short).errorMessage, /line 2: \{not json/);
+
+	const longLine = `{"broken": "${"x".repeat(300)}`;
+	const long = await runLines([longLine]);
+	assert.match(firstError(long).errorMessage, /x{200,}\.\.\./);
+});
+
+test("stream errors: structured error objects render status and retryability", async () => {
+	const events = await runLines([
+		'{"type":"error","error":{"type":"server_error","message":"boom","statusCode":500,"isRetryable":true}}',
+	]);
+	assert.match(firstError(events).errorMessage, /server_error: boom \(status 500\) \[retryable=true\]/);
+
+	const bare = await runLines(['{"type":"error","error":{}}']);
+	assert.match(firstError(bare).errorMessage, /^Command Code stream error: error: \{\}$/);
+
+	const withMessage = await runLines(['{"type":"error","message":"nope"}']);
+	assert.match(firstError(withMessage).errorMessage, /nope/);
+
+	const untyped = await runLines(['{"type":"error"}']);
+	assert.equal(firstError(untyped).errorMessage, "Command Code stream error: Command Code stream error");
+
+	const stringError = await runLines(['{"type":"error","error":"plain text"}']);
+	assert.match(firstError(stringError).errorMessage, /plain text/);
+});
+
+test("stream errors: thrown non-Error values stringify without throwing", async () => {
+	const thrown = async (value) => {
+		const events = await run(async () => {
+			throw value;
+		});
+		return firstError(events).errorMessage;
+	};
+
+	assert.equal(await thrown("just a string"), "just a string");
+	assert.equal(await thrown(undefined), "undefined");
+	assert.match(await thrown({ big: 1n }), /non-serializable/);
+	const empty = new Error("");
+	empty.stack = "";
+	assert.equal(await thrown(empty), "Error");
+});
+
+test("usage: output tokens fall back to the snake_case field", async () => {
+	const events = await runLines([
+		'{"type":"finish","usage":{"input_tokens":5,"output_tokens":3,"cachedInputTokens":1}}',
+	]);
+	assert.deepEqual(
+		{ input: done(events).message.usage.input, output: done(events).message.usage.output },
+		{ input: 4, output: 3 },
+	);
+});
+
+test("usage: finish without usage keeps the meter at zero", async () => {
+	const events = await runLines(['{"type":"finish","finishReason":"stop"}']);
+	assert.equal(done(events).message.usage.totalTokens, 0);
+});
+
+test("usage: cache-write-tokens patches only a zero cache write", async () => {
+	const patched = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1,"inputTokenDetails":{"cacheWriteTokens":0}}}',
+		'{"type":"cache-write-tokens","cacheWriteTokens":7}',
+	]);
+	assert.equal(done(patched).message.usage.cacheWrite, 7);
+
+	const kept = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1,"inputTokenDetails":{"cacheWriteTokens":2}}}',
+		'{"type":"cache-write-tokens","cacheWriteTokens":7}',
+	]);
+	assert.equal(done(kept).message.usage.cacheWrite, 2);
+
+	const invalid = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1}}',
+		'{"type":"cache-write-tokens","cacheWriteTokens":"7"}',
+		'{"type":"cache-write-tokens","cacheWriteTokens":-1}',
+	]);
+	assert.equal(done(invalid).message.usage.cacheWrite, 0);
+});
+
+test("usage: the anthropic 1h split folds into cacheWrite and ignores invalid values", async () => {
+	const raised = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1,"inputTokenDetails":{"cacheWriteTokens":2}}}',
+		'{"type":"provider-metadata","providerMetadata":{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":6}}}}}',
+	]);
+	assert.equal(done(raised).message.usage.cacheWrite, 6);
+
+	const unchanged = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1,"inputTokenDetails":{"cacheWriteTokens":5}}}',
+		'{"type":"provider-metadata","providerMetadata":{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":2}}}}}',
+	]);
+	assert.equal(done(unchanged).message.usage.cacheWrite, 5);
+
+	const ignored = await runLines([
+		'{"type":"finish","usage":{"inputTokens":10,"outputTokens":1}}',
+		'{"type":"provider-metadata","providerMetadata":{"gateway":{}}}',
+		'{"type":"provider-metadata","providerMetadata":{"anthropic":{"usage":{"cache_creation":{"ephemeral_1h_input_tokens":"6"}}}}}',
+	]);
+	assert.equal(done(ignored).message.usage.cacheWrite, 0);
+});
+
+test("tool calls: tool-input-end completes from accumulated JSON", async () => {
+	const events = await runLines([
+		'{"type":"tool-input-start","id":"c1","toolName":"t"}',
+		'{"type":"tool-input-delta","id":"c1","delta":"{\\"a\\":1}"}',
+		'{"type":"tool-input-end","id":"c1"}',
+		'{"type":"finish","finishReason":"tool-calls"}',
+	]);
+	const end = events.find((event) => event.type === "toolcall_end");
+	assert.deepEqual(end.toolCall.arguments, { a: 1 });
+});
+
+test("tool calls: truncated accumulated JSON keeps empty arguments", async () => {
+	const events = await runLines([
+		'{"type":"tool-input-start","id":"c1","toolName":"t"}',
+		'{"type":"tool-input-delta","id":"c1","delta":"{"}',
+		'{"type":"tool-input-end","id":"c1"}',
+		'{"type":"finish"}',
+	]);
+	const end = events.find((event) => event.type === "toolcall_end");
+	assert.deepEqual(end.toolCall.arguments, {});
+});
+
+test("tool calls: a non-object complete input falls back to accumulated JSON", async () => {
+	const events = await runLines([
+		'{"type":"tool-input-start","id":"c1","toolName":"t"}',
+		'{"type":"tool-input-delta","id":"c1","delta":"{\\"a\\":2}"}',
+		'{"type":"tool-call","toolCallId":"c1","toolName":"t","input":"nope"}',
+		'{"type":"finish"}',
+	]);
+	const end = events.find((event) => event.type === "toolcall_end");
+	assert.deepEqual(end.toolCall.arguments, { a: 2 });
+});
+
+test("tool calls: a bare tool-call creates the block and ends once", async () => {
+	const events = await runLines([
+		'{"type":"tool-call","toolCallId":"bare","name":"t","input":{"q":1}}',
+		'{"type":"tool-call","toolCallId":"bare","name":"t","input":{"q":1}}',
+		'{"type":"finish","finishReason":"tool-calls"}',
+	]);
+	assert.equal(events.filter((event) => event.type === "toolcall_end").length, 1);
+	assert.deepEqual(events.find((event) => event.type === "toolcall_end").toolCall.arguments, { q: 1 });
+	assert.equal(done(events).reason, "toolUse");
+});
+
+test("block streams: events for an id of another block kind are ignored", async () => {
+	const events = await runLines([
+		'{"type":"text-start","id":"x"}',
+		'{"type":"tool-input-delta","id":"x","delta":"{}"}',
+		'{"type":"reasoning-start","id":"y"}',
+		'{"type":"text-delta","id":"y","text":"nope"}',
+		'{"type":"text-end","id":"y"}',
+		'{"type":"tool-input-start","id":"z","toolName":"t"}',
+		'{"type":"text-delta","id":"z","text":"nope"}',
+		'{"type":"text-end","id":"z"}',
+		'{"type":"tool-input-delta","id":"z","delta":"{\\"k\\":1}"}',
+		'{"type":"tool-input-end","id":"z"}',
+		'{"type":"finish"}',
+	]);
+	assert.equal(events.filter((event) => event.type === "text_end").length, 0);
+	assert.equal(events.filter((event) => event.type === "thinking_end").length, 0);
+	assert.deepEqual(events.find((event) => event.type === "toolcall_end").toolCall.arguments, { k: 1 });
+});
+
+test("request body: reasoning passes through without a catalog effort list", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	await drain(
+		{ systemPrompt: "", messages: [] },
+		{ apiKey: "k", reasoning: "high" },
+		{ ...model, thinking: undefined },
+	);
+	assert.equal(body.params.reasoning_effort, "high");
+	assert.equal(body.params.max_tokens, model.maxTokens);
+});
+
+test("request body: unknown efforts rank as medium and all-off lists send nothing", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	const runEffort = async (thinking, reasoning) => {
+		await drain({ systemPrompt: "", messages: [] }, { apiKey: "k", reasoning }, { ...model, thinking });
+		return body.params.reasoning_effort;
+	};
+	assert.equal(await runEffort({ mode: "effort", efforts: ["low", "high"] }, "weird"), "low");
+	assert.equal(await runEffort({ mode: "effort", efforts: ["low", "ultra"] }, "weird"), "ultra");
+	assert.equal(await runEffort({ mode: "effort", efforts: ["off"] }, "high"), undefined);
+});
+
+test("request body: max_tokens defaults to 8192 and an absent system prompt joins empty", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	await drain(
+		{
+			messages: [
+				{ role: "assistant", content: [{ type: "text", text: "a" }] },
+				{ role: "user", content: "hi" },
+			],
+		},
+		{ apiKey: "k" },
+		{ ...model, maxTokens: undefined },
+	);
+	assert.equal(body.params.max_tokens, 8192);
+	assert.equal(body.params.system, "");
+	assert.match(body.threadId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+});
+
+test("request body: an empty assistant message is dropped, not sent", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	await drain({
+		systemPrompt: "",
+		messages: [
+			{ role: "user", content: "hi" },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "" },
+					{ type: "text", text: "" },
+				],
+			},
+			{ role: "user", content: "again" },
+		],
+	});
+	assert.deepEqual(
+		body.params.messages.map((m) => m.role),
+		["user", "user"],
+	);
+});
+
+test("request body: text-only models keep the latest image placeholder and older markers", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	await drain({
+		systemPrompt: "",
+		messages: [
+			{ role: "user", content: [{ type: "image", data: "AA==", mimeType: "image/png" }] },
+			{ role: "user", content: [{ type: "image", data: "BB==", mimeType: "image/jpeg" }] },
+		],
+	});
+	assert.deepEqual(body.params.messages, [
+		{ role: "user", content: [{ type: "text", text: "[image omitted: the active model is text-only]" }] },
+		{
+			role: "user",
+			content: [{ type: "text", text: '<attached_image index="0" mediaType="image/jpeg" />' }],
+		},
+	]);
+});
+
+test("request body: CMD_ZDR is omitted unless it is exactly 1", async () => {
+	let headers;
+	globalThis.fetch = mock(async (_url, init) => {
+		headers = init.headers;
+		return ndjson(['{"type":"finish"}']);
+	});
+	delete process.env.CMD_ZDR;
+	await drain();
+	assert.equal(headers["x-cmd-zdr"], undefined);
+});
+
+test("request body: a missing API key fails before any request", async () => {
+	let called = false;
+	const events = await run(
+		async () => {
+			called = true;
+			return ndjson(['{"type":"finish"}']);
+		},
+		{ options: {} },
+	);
+	assert.equal(called, false);
+	assert.match(firstError(events).errorMessage, /No Command Code API key/);
+});
+
+test("response errors: an empty body falls back to the status text and a failing read is caught", async () => {
+	const empty = await run(async () => new Response("", { status: 500, statusText: "Sad" }));
+	assert.match(firstError(empty).errorMessage, /Command Code 500: Sad/);
+
+	const unreadable = await run(async () => ({
+		ok: false,
+		status: 503,
+		statusText: "Unavailable",
+		body: null,
+		text: async () => {
+			throw new Error("read failed");
+		},
+	}));
+	assert.match(firstError(unreadable).errorMessage, /Command Code 503: Unavailable/);
+});
+
+test("stream parsing: a trailing newline ends the buffer cleanly", async () => {
+	globalThis.fetch = mock(
+		async () =>
+			new Response('{"type":"finish"}\n', {
+				status: 200,
+				headers: { "content-type": "application/x-ndjson" },
+			}),
+	);
+	const events = await drain();
+	assert.equal(done(events).reason, "stop");
+});
+
+test("block streams: missing ids and cross-kind ends are ignored", async () => {
+	const events = await runLines([
+		'{"type":"tool-input-start"}',
+		'{"type":"tool-input-delta"}',
+		'{"type":"tool-input-end"}',
+		'{"type":"tool-input-delta","id":"nope","delta":"{}"}',
+		'{"type":"text-end","id":"nope"}',
+		'{"type":"reasoning-end","id":"nope"}',
+		'{"type":"text-start","id":"t1"}',
+		'{"type":"reasoning-delta","id":"t1","text":"x"}',
+		'{"type":"reasoning-end","id":"t1"}',
+		'{"type":"reasoning-start","id":"r1"}',
+		'{"type":"tool-input-end","id":"r1"}',
+		'{"type":"finish"}',
+	]);
+	assert.equal(events.filter((event) => event.type === "toolcall_start").length, 0);
+	assert.equal(events.filter((event) => event.type === "thinking_end").length, 0);
+	assert.equal(events.filter((event) => event.type === "toolcall_end").length, 0);
+});
+
+test("tool calls: a delta after a bare tool-call uses empty accumulated JSON", async () => {
+	const events = await runLines([
+		'{"type":"tool-call","toolCallId":"b","name":"t","input":{"a":1}}',
+		'{"type":"tool-input-end","id":"b"}',
+		'{"type":"tool-input-delta","id":"b","delta":"{\\"z\\":2}"}',
+		'{"type":"tool-input-end","id":"b"}',
+		'{"type":"finish"}',
+	]);
+	const ends = events.filter((event) => event.type === "toolcall_end");
+	assert.equal(ends.length, 1);
+	assert.deepEqual(ends[0].toolCall.arguments, { a: 1 });
+});
+
+test("block streams: deltas without text carry an empty chunk", async () => {
+	const events = await runLines([
+		'{"type":"reasoning-start","id":"r"}',
+		'{"type":"reasoning-delta","id":"r"}',
+		'{"type":"reasoning-end","id":"r"}',
+		'{"type":"text-start","id":"t"}',
+		'{"type":"text-delta","id":"t"}',
+		'{"type":"text-end","id":"t"}',
+		'{"type":"tool-input-start","id":"tool","toolName":"t"}',
+		'{"type":"tool-input-delta","id":"tool"}',
+		'{"type":"tool-input-end","id":"tool"}',
+		'{"type":"finish"}',
+	]);
+	assert.equal(events.find((event) => event.type === "thinking_end").content, "");
+	assert.equal(events.find((event) => event.type === "text_end").content, "");
+});
+
+test("stream errors: DEBUG logging does not change the failure", async () => {
+	const previous = process.env.DEBUG;
+	process.env.DEBUG = "1";
+	try {
+		const events = await run(async () => {
+			throw new Error("boom");
+		});
+		assert.match(firstError(events).errorMessage, /boom/);
+	} finally {
+		if (previous === undefined) delete process.env.DEBUG;
+		else process.env.DEBUG = previous;
+	}
+});
+
+test("request body: a model without input modalities is treated as text-only", async () => {
+	let body;
+	globalThis.fetch = mock(async (_url, init) => {
+		body = JSON.parse(init.body);
+		return ndjson(['{"type":"finish"}']);
+	});
+	const textOnlyModel = { ...model };
+	delete textOnlyModel.input;
+	await drain(
+		{
+			systemPrompt: "",
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "look" }, image("AA==")] },
+				{ role: "assistant", content: [{ type: "text", text: "ok" }] },
+			],
+		},
+		{ apiKey: "k" },
+		textOnlyModel,
+	);
+	assert.deepEqual(body.params.messages[0].content, [
+		{ type: "text", text: "look" },
+		{ type: "text", text: '<attached_image index="1" mediaType="image/png" />' },
+	]);
+});
+
+test("wire shape: a result without a recorded call keeps its own tool name", () => {
+	const out = convertMessages([
+		{
+			role: "toolResult",
+			toolCallId: "orphan",
+			toolName: "some_tool",
+			isError: false,
+			content: [{ type: "text", text: "x" }],
+		},
+	]);
+	assert.equal(out[0].content[0].toolName, "some_tool");
 });

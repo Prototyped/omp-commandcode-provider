@@ -93,6 +93,19 @@ const frame = JSON.stringify;
 
 // ---- Stream behavior ---------------------------------------------------------
 
+test("blank NDJSON lines are skipped without stalling the reader", async () => {
+	const events = await runStream([
+		"",
+		'{"type":"text-start","id":"t"}',
+		"   ",
+		'{"type":"text-delta","id":"t","text":"hi"}',
+		'{"type":"text-end","id":"t"}',
+		'{"type":"finish"}',
+	]);
+	assert.equal(events.at(-1).type, "done");
+	assert.equal(events.find((event) => event.type === "text_end").content, "hi");
+});
+
 test("truncated NDJSON stream fails instead of emitting done", async () => {
 	mockFetch(async () =>
 		ndjsonResponse([
@@ -1149,6 +1162,48 @@ test("a user-configured model is augmented from the catalog", async () => {
 
 // ---- Plan gating -------------------------------------------------------------------
 
+test("catalog augmentation leaves nonzero costs and absent capabilities untouched", async () => {
+	withAgentDir();
+	discoveryFetch({
+		catalog: () => catalogBody([catalogRow({ inputModalities: ["text"], reasoningEfforts: [] })]),
+	});
+	await provider.fetchDynamicModels("user_test");
+
+	let body;
+	mockFetch(async (url, init) => {
+		if (!url.includes("/v1/generate")) throw new Error(`unexpected fetch: ${url}`);
+		body = JSON.parse(init.body);
+		return ndjsonResponse(['{"type":"finish"}']);
+	});
+	await collect(
+		provider.streamSimple(
+			{
+				...model,
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 },
+			},
+			{
+				systemPrompt: "",
+				messages: [
+					{
+						role: "user",
+						content: [
+							{ type: "text", text: "see" },
+							{ type: "image", data: "AAA=", mimeType: "image/png" },
+						],
+					},
+				],
+				tools: [],
+			},
+			{ apiKey: "user_test" },
+		),
+	);
+	// Text-only per the catalog: the user image becomes a placeholder.
+	assert.equal(body.params.messages[0].content[1].type, "text");
+	assert.equal("reasoning_effort" in body.params, false);
+});
+
 test("evaluateModelAccess ports the CLI rank rule", async () => {
 	const go = { planId: "individual-go-v1", purchasedCredits: 0, freeCredits: 0, fetchFailed: false };
 	assert.equal(
@@ -1836,4 +1891,44 @@ test("an unknown behaviorProfile in the catalog sets a status line at session st
 	assert.equal(key, "commandcode-profile");
 	assert.match(text, /brand-new-v2/);
 	assert.match(text, new RegExp(COMMAND_CODE_VERSION.replace(/\./g, "\\.")));
+});
+
+test("findModelMessageViolations reports every pairing violation", () => {
+	const text = (t) => ({ type: "text", text: t });
+	const result = (id) => ({
+		type: "tool-result",
+		toolCallId: id,
+		toolName: "t",
+		output: { type: "text", value: "" },
+	});
+	const call = (id) => ({ type: "tool-call", toolCallId: id, toolName: "t", input: {} });
+
+	const problems = findModelMessageViolations([
+		{ role: "user", content: [] },
+		{ role: "assistant", content: [] },
+		{ role: "tool", content: [] },
+		{ role: "tool", content: [result("a"), result("a")] },
+		{ role: "assistant", content: [call("b"), call("b")] },
+		{ role: "tool", content: [result("c")] },
+		{ role: "assistant", content: [call("d")] },
+		{ role: "user", content: [text("next")] },
+		{ role: "assistant", content: [call("e")] },
+	]).join("\n");
+	assert.match(problems, /messages\[0\] \(user\): empty content/);
+	assert.match(problems, /messages\[1\] \(assistant\): empty content/);
+	assert.match(problems, /messages\[2\] \(tool\): empty content/);
+	assert.match(problems, /messages\[3\] \(tool\): duplicate tool result for a/);
+	assert.match(problems, /messages\[3\] \(tool\): tool results not preceded by an assistant message/);
+	assert.match(problems, /messages\[4\] \(assistant\): duplicate tool call id b/);
+	assert.match(problems, /messages\[5\] \(tool\): tool result missing for tool call b/);
+	assert.match(problems, /messages\[5\] \(tool\): tool result for unknown tool call c/);
+	assert.match(
+		problems,
+		/messages\[6\] \(assistant\): 1 tool call\(s\) with no role:"tool" message immediately after/,
+	);
+	assert.match(
+		problems,
+		/messages\[8\] \(assistant\): 1 tool call\(s\) with no role:"tool" message immediately after/,
+	);
+	assert.deepEqual(findModelMessageViolations([]), []);
 });

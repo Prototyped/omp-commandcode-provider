@@ -60,9 +60,10 @@ async function* ndjsonLines(body: ReadableStream<Uint8Array>): AsyncGenerator<un
 		while (nl >= 0) {
 			const line = buffer.slice(0, nl).trim();
 			buffer = buffer.slice(nl + 1);
-			if (!line) continue;
-			lineNumber += 1;
-			yield parseJsonLine(line, lineNumber);
+			if (line) {
+				lineNumber += 1;
+				yield parseJsonLine(line, lineNumber);
+			}
 			nl = buffer.indexOf("\n");
 		}
 	}

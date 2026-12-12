@@ -84,7 +84,6 @@ export function findModelMessageViolations(messages: ModelMessage[]): string[] {
 			}
 			const seen = new Set<string>();
 			for (const part of message.content) {
-				if (part.type !== "tool-result") continue;
 				if (seen.has(part.toolCallId)) {
 					problems.push(`messages[${i}] (tool): duplicate tool result for ${part.toolCallId}`);
 				}
@@ -108,10 +107,7 @@ export function findModelMessageViolations(messages: ModelMessage[]): string[] {
 			);
 			continue;
 		}
-		const resultIds: string[] = [];
-		for (const part of next.content) {
-			if (part.type === "tool-result") resultIds.push(part.toolCallId);
-		}
+		const resultIds = next.content.map((part) => part.toolCallId);
 		const resultSet = new Set(resultIds);
 		for (const id of callIds) {
 			if (!resultSet.has(id)) {
