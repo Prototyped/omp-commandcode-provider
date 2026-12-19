@@ -1833,7 +1833,14 @@ test("session_start paints the status line only when the pin is stale", async ()
 		for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0));
 	};
 
-	mockFetch(async () => distTags({ latest: "1.96.0" }));
+	// "Newer than the pin" derived from the pin itself, so the test survives bumps.
+	const bump = (version) => {
+		const parts = version.split(".").map(Number);
+		parts[parts.length - 1] += 1;
+		return parts.join(".");
+	};
+	const newer = bump(COMMAND_CODE_VERSION);
+	mockFetch(async () => distTags({ latest: newer }));
 	// Returns synchronously: the harness awaits session_start handlers, so an
 	// awaited npm round-trip would delay every session start.
 	assert.equal(handlers.get("session_start")({}, ctx), undefined);
@@ -1841,10 +1848,10 @@ test("session_start paints the status line only when the pin is stale", async ()
 	assert.equal(statuses.length, 1);
 	const [key, text] = statuses[0];
 	assert.equal(key, CLI_UPDATE_STATUS_KEY);
-	assert.match(text, /1\.96\.0/);
+	assert.match(text, new RegExp(newer.replace(/\./g, "\\.")));
 
 	statuses.length = 0;
-	mockFetch(async () => distTags({ latest: "1.94.0" }));
+	mockFetch(async () => distTags({ latest: "0.0.1" }));
 	await handlers.get("session_start")({}, ctx);
 	await settle();
 	assert.deepEqual(statuses, []);

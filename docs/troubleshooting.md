@@ -58,15 +58,18 @@ anything below its minimum — or with no header at all — with the _same_
 
 ```json
 {
+	"success": false,
 	"error": {
 		"code": "upgrade_required",
-		"message": "Your Command Code CLI is out of date. Run `cmd update` or `npm i -g command-code` to upgrade.",
-		"minVersion": "0.18.10"
+		"status": 403,
+		"message": "This version of Command Code is no longer supported. Upgrade to the latest version (1.96.0 or later) to keep using the $1 Go plan: run `cmd update` or `npm i -g command-code@latest`.",
+		"docs": "https://commandcode.ai/docs/plans/go#command-code-only",
+		"minVersion": "1.96.0"
 	}
 }
 ```
 
-The check is a floor only (0.18.10 as of 2026-12-07) — there is **no upper
+The check is a floor only (1.96.0 as of 2026-12-19) — there is **no upper
 bound**, so an ahead-of-server version is accepted, and a leading `v` is
 tolerated. `GET /v1/whoami` and `GET /provider/v1/models` do not gate on
 it.
@@ -90,7 +93,7 @@ That is the cue to re-derive the protocol from the new bundle (see
 the check is advisory and never blocks startup.
 
 The check is the CLI's own updater, not an api.commandcode.ai call (`update.ts`
-mirrors the 1.95.0 bundle's `fetchVersions`/`getLatestVersion`/
+mirrors the CLI bundle's `fetchVersions`/`getLatestVersion`/
 `determineUpdateTarget`: `npm view command-code versions --json`, drop
 prereleases, semver max). `update.ts` asks npm's dist-tags document instead of
 the full packument (~90 bytes versus ~1.2 MB) and applies the same prerelease
@@ -101,7 +104,7 @@ handlers), fetches nothing from the gateway, and works before login.
 A second notice does not depend on npm: when the fetched catalog contains a
 model with a `behaviorProfile` outside the pinned CLI's known set (the set is
 listed in `AGENTS.md`'s validation map — the CLI's own "this client is too old"
-verdict, 1.95.0 `clientUpdateReason`), `index.ts` records the offending
+verdict, `clientUpdateReason`), `index.ts` records the offending
 profiles at discovery and, at the next `session_start`, sets the status-line
 entry `commandcode-profile` to `Command Code: unknown behaviorProfile
 (<profiles>) — the pinned CLI <version> may be too old`. It fires even when the

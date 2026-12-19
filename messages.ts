@@ -26,7 +26,7 @@
  * message, which the model then answers again.
  *
  * Assistant thinking blocks ride back as `reasoning` parts, exactly like the
- * CLI (1.95.0 `toWireMessages` maps `thinking` → `{type:"reasoning"}`). Most
+ * CLI (`toWireMessages` maps `thinking` → `{type:"reasoning"}`). Most
  * reasoning models preserve earlier reasoning server-side, but some (e.g.
  * `reflection/beam:free`) 400 with "Missing required parameter:
  * 'messages[N].reasoning_content'" without it — so the extension always

@@ -1,9 +1,9 @@
 # `/v1/generate` wire protocol
 
 Command Code does not publish an API reference for this endpoint. Everything
-here was reverse-engineered from the `command-code` npm CLI (currently verified
-against v1.95.0) and
-confirmed against the live gateway. Treat it as a snapshot that can drift —
+here was reverse-engineered from the `command-code` npm CLI and confirmed
+against the live gateway.
+Treat it as a snapshot that can drift —
 when it breaks, re-derive from the current CLI bundle (`$(npm root -g)/command-code/dist/cli.mjs`).
 
 **Scope.** This document describes the **wire protocol** between the Command
@@ -69,16 +69,16 @@ signal: the router serves the identical catalog body whatever
 `x-command-code-version` says, and it has no version endpoint
 (`GET /versions` and `GET /v1/versions` are 404).
 
-The 1.95.0 CLI addresses the protocol under `/v1`; the gateway still answers
+The CLI addresses the protocol under `/v1`; the gateway still answers
 the older `/alpha/*` spellings identically (live-verified 2026-12-07).
 
 The `?view=client` document carries a `catalogVersion` (a content hash, e.g.
-`08bd57a3…` as of 2026-12-07), and the gateway honors conditional GET on it:
+`96ad9efb…` as of 2026-12-19), and the gateway honors conditional GET on it:
 a request with `if-none-match: "<catalogVersion>"` gets a bare `304` when the
 document is unchanged, which is how the CLI revalidates its catalog
 (live-verified 2026-11-07).
 
-Catalog rows may carry `hidden: true` (19 such rows as of 2026-12-07, of 131); hidden
+Catalog rows may carry `hidden: true` (24 such rows as of 2026-12-19, of 139); hidden
 rows are otherwise complete — same capabilities, pricing, plan gates.
 Divergence (extension): a model selected through `models.yml` carries only
 the id the user wrote, so the extension looks that id up in the fetched
@@ -89,15 +89,18 @@ card also takes the row's `pricing` for cost metering.
 
 There is, however, a real gateway-side gate — a **floor**, not a ceiling.
 `/v1/generate` validates `x-command-code-version` and rejects anything below
-its minimum with a 403 whose body carries the floor (0.18.10 as of
-2026-12-07); a request without the header is rejected the same way:
+its minimum with a 403 whose body carries the floor (1.96.0 as of
+2026-12-19); a request without the header is rejected the same way:
 
 ```json
 {
+	"success": false,
 	"error": {
 		"code": "upgrade_required",
-		"message": "Your Command Code CLI is out of date. Run `cmd update` or `npm i -g command-code` to upgrade.",
-		"minVersion": "0.18.10"
+		"status": 403,
+		"message": "This version of Command Code is no longer supported. Upgrade to the latest version (1.96.0 or later) to keep using the $1 Go plan: run `cmd update` or `npm i -g command-code@latest`.",
+		"docs": "https://commandcode.ai/docs/plans/go#command-code-only",
+		"minVersion": "1.96.0"
 	}
 }
 ```
@@ -126,7 +129,7 @@ Content-Type: application/json
 User-Agent: cli
 x-cli-environment: production
 x-cli-surface: cli
-x-command-code-version: 1.95.0
+x-command-code-version: <COMMAND_CODE_VERSION from constants.ts>
 # Optional when CMD_ZDR=1:
 x-cmd-zdr: 1
 # Optional telemetry trace context:
