@@ -213,7 +213,7 @@ test("wire grouping: an image on the last result follows the complete tool messa
 		out[2].content.map((p) => p.toolCallId),
 		["c1", "c2"],
 	);
-	assert.deepEqual(out[3].content, [{ type: "image", image: dataUrl("BB=="), mediaType: "image/png" }]);
+	assert.deepEqual(out[3].content, [{ type: "image", image: dataUrl("BB=="), mimeType: "image/png" }]);
 	assertWireValid(out, "last result image");
 });
 
@@ -243,7 +243,7 @@ test("wire grouping: an image on an earlier result must not split the tool messa
 		out[2].content.map((p) => p.toolCallId),
 		["c1", "c2"],
 	);
-	assert.deepEqual(out[3].content, [{ type: "image", image: dataUrl("AA=="), mediaType: "image/png" }]);
+	assert.deepEqual(out[3].content, [{ type: "image", image: dataUrl("AA=="), mimeType: "image/png" }]);
 	assertWireValid(out, "earlier result image");
 });
 
@@ -283,7 +283,10 @@ test("wire grouping text-only: an earlier image keeps the placeholders after the
 	);
 	assert.deepEqual(out[3].content, [
 		{ type: "text", text: "[image omitted: the active model is text-only]" },
-		{ type: "text", text: `<attached_image index="0" mediaType="image/png" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 	assertWireValid(out, "text-only earlier image");
 });
@@ -307,7 +310,10 @@ test("wire grouping text-only: a lone last image becomes a placeholder after the
 		["user", "assistant", "tool", "user"],
 	);
 	assert.deepEqual(out[3].content, [
-		{ type: "text", text: `<attached_image index="0" mediaType="image/png" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 	assertWireValid(out, "text-only last image");
 });
@@ -686,25 +692,28 @@ test("request body: unknown efforts rank as medium and all-off lists send nothin
 	assert.equal(await runEffort({ mode: "effort", efforts: ["off"] }, "high"), undefined);
 });
 
-test("request body: max_tokens defaults to 8192 and an absent system prompt joins empty", async () => {
+test("request body: max_tokens defaults to 64000 and clamps to model and gateway caps", async () => {
 	let body;
 	globalThis.fetch = mock(async (_url, init) => {
 		body = JSON.parse(init.body);
 		return ndjson(['{"type":"finish"}']);
 	});
-	await drain(
-		{
-			messages: [
-				{ role: "assistant", content: [{ type: "text", text: "a" }] },
-				{ role: "user", content: "hi" },
-			],
-		},
-		{ apiKey: "k" },
-		{ ...model, maxTokens: undefined },
-	);
-	assert.equal(body.params.max_tokens, 8192);
+	const context = {
+		messages: [
+			{ role: "assistant", content: [{ type: "text", text: "a" }] },
+			{ role: "user", content: "hi" },
+		],
+	};
+	await drain(context, { apiKey: "k" }, { ...model, maxTokens: undefined });
+	assert.equal(body.params.max_tokens, 64000);
 	assert.equal(body.params.system, "");
 	assert.match(body.threadId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+
+	await drain(context, { apiKey: "k", maxTokens: 2000 }, { ...model, maxTokens: 1000 });
+	assert.equal(body.params.max_tokens, 1000);
+
+	await drain(context, { apiKey: "k", maxTokens: 200001 }, { ...model, maxTokens: undefined });
+	assert.equal(body.params.max_tokens, 200000);
 });
 
 test("request body: an empty assistant message is dropped, not sent", async () => {
@@ -750,7 +759,12 @@ test("request body: text-only models keep the latest image placeholder and older
 		{ role: "user", content: [{ type: "text", text: "[image omitted: the active model is text-only]" }] },
 		{
 			role: "user",
-			content: [{ type: "text", text: '<attached_image index="0" mediaType="image/jpeg" />' }],
+			content: [
+				{
+					type: "text",
+					text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+				},
+			],
 		},
 	]);
 });
@@ -892,7 +906,10 @@ test("request body: a model without input modalities is treated as text-only", a
 	);
 	assert.deepEqual(body.params.messages[0].content, [
 		{ type: "text", text: "look" },
-		{ type: "text", text: '<attached_image index="1" mediaType="image/png" />' },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 });
 
@@ -907,4 +924,15 @@ test("wire shape: a result without a recorded call keeps its own tool name", () 
 		},
 	]);
 	assert.equal(out[0].content[0].toolName, "some_tool");
+
+	const deferred = convertMessages([
+		{
+			role: "toolResult",
+			toolCallId: "orphan",
+			toolName: "tool_search",
+			isError: false,
+			content: [{ type: "text", text: "x" }],
+		},
+	]);
+	assert.equal(deferred[0].content[0].toolName, "search_tools");
 });

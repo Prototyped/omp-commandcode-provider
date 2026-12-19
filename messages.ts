@@ -8,7 +8,7 @@
  * with "messages do not match the ModelMessage[] schema."
  *
  * Shape:
- *   user:      { role: "user",      content: [{ type: "text", text }, { type: "image", image, mediaType }] }
+ *   user:      { role: "user",      content: [{ type: "text", text }, { type: "image", image, mimeType }] }
  *   assistant: { role: "assistant", content: [{ type: "text", text }, { type: "reasoning", text }, { type: "tool-call", toolCallId, toolName, input }] }
  *   tool:      { role: "tool",      content: [{ type: "tool-result", toolCallId, toolName, output: { type: "text", value } }] }
  *
@@ -26,11 +26,11 @@
  * message, which the model then answers again.
  *
  * Assistant thinking blocks ride back as `reasoning` parts, exactly like the
- * CLI (`toWireMessages` maps `thinking` → `{type:"reasoning"}`). Most
- * reasoning models preserve earlier reasoning server-side, but some (e.g.
- * `reflection/beam:free`) 400 with "Missing required parameter:
- * 'messages[N].reasoning_content'" without it — so the extension always
- * sends the parts, matching the CLI.
+ * CLI's `toWireMessages`. Most reasoning models preserve earlier reasoning
+ * server-side, but some (e.g. `reflection/beam:free`) 400 with "Missing
+ * required parameter: 'messages[N].reasoning_content'" without it — so the
+ * extension always sends the parts. Tool-result text parts are joined with
+ * `\n`, and deferred `tool_search` calls/results use `search_tools`.
  */
 import type { Message } from "@oh-my-pi/pi-ai";
 import type {
@@ -48,6 +48,14 @@ type ToolTurn = {
 	results: WireToolResultPart[];
 	attachments: UserContent[];
 };
+
+function textOnlyImageMarker(index: number): string {
+	return `<attached_image index="${index}">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=${index} to read the image; otherwise tell the user you cannot see images.\n</attached_image>`;
+}
+
+function wireToolName(name: string): string {
+	return name === "tool_search" ? "search_tools" : name;
+}
 
 export function convertMessages(messages: Message[], textOnly = false): ModelMessage[] {
 	const out: ModelMessage[] = [];
@@ -96,6 +104,7 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 			const hasImages =
 				Array.isArray(msg.content) && msg.content.some((b: { type?: string }) => b.type === "image");
 			const isLastImage = textOnly && i === lastImageMsgIdx;
+			let imageIndex = 0;
 			if (typeof msg.content === "string") {
 				content.push({ type: "text", text: msg.content });
 			} else {
@@ -106,13 +115,16 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 							content.push({
 								type: "image",
 								image: `data:${block.mimeType};base64,${block.data}`,
-								mediaType: block.mimeType,
+								mimeType: block.mimeType,
 							});
-						} else if (isLastImage) {
-							content.push({
-								type: "text",
-								text: `<attached_image index="${content.length}" mediaType="${block.mimeType}" />`,
-							});
+						} else {
+							imageIndex++;
+							if (isLastImage) {
+								content.push({
+									type: "text",
+									text: textOnlyImageMarker(imageIndex),
+								});
+							}
 						}
 						// else: drop the image (older message)
 					}
@@ -131,11 +143,12 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 				} else if (block.type === "thinking") {
 					if (block.thinking) content.push({ type: "reasoning", text: block.thinking });
 				} else if (block.type === "toolCall") {
-					toolNameById.set(block.id, block.name);
+					const toolName = wireToolName(block.name);
+					toolNameById.set(block.id, toolName);
 					const call: WireToolCallPart = {
 						type: "tool-call",
 						toolCallId: block.id,
-						toolName: block.name,
+						toolName,
 						input: block.arguments,
 					};
 					content.push(call);
@@ -146,11 +159,11 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 			const text = msg.content
 				.filter((c): c is { type: "text"; text: string } => c.type === "text")
 				.map((c) => c.text)
-				.join("");
+				.join("\n");
 			const block: WireToolResultPart = {
 				type: "tool-result",
 				toolCallId: msg.toolCallId,
-				toolName: toolNameById.get(msg.toolCallId) ?? msg.toolName,
+				toolName: toolNameById.get(msg.toolCallId) ?? wireToolName(msg.toolName),
 				output: { type: msg.isError ? "error-text" : "text", value: text },
 			};
 			if (!turn) turn = { results: [], attachments: [] };
@@ -164,12 +177,12 @@ export function convertMessages(messages: Message[], textOnly = false): ModelMes
 					activeTurn.attachments.push({
 						type: "image",
 						image: `data:${c.mimeType};base64,${c.data}`,
-						mediaType: c.mimeType,
+						mimeType: c.mimeType,
 					});
 				} else if (i === lastImageMsgIdx) {
 					activeTurn.attachments.push({
 						type: "text",
-						text: `<attached_image index="${index}" mediaType="${c.mimeType}" />`,
+						text: textOnlyImageMarker(index + 1),
 					});
 				} else {
 					activeTurn.attachments.push({

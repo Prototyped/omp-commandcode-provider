@@ -119,10 +119,11 @@ Validation error: expected string, received undefined at "config.workingDir"; �
 The strict envelope schema rejected the body. Compare your outgoing `config`
 against the current required fields (see `docs/wire-protocol.md`): `workingDir`,
 `date`, `environment`, `structure`, `isGitRepo`, `currentBranch`, `mainBranch`,
-`gitStatus`, `recentCommits`, plus top-level `memory` (string), `taste`,
-`skills`, `permissionMode`, `params`, and `threadId` (a strict RFC 4122 UUID —
-the gateway rejects other shapes with `Invalid UUID at "threadId"`). If the CLI added a new required field,
-add it to `staticConfig()` / the body in `index.ts`.
+`gitStatus`, `recentCommits`, plus top-level `memory` (null; the gateway also
+accepts a string), `taste`, `skills`, `permissionMode`, `params`, and
+`threadId` (a strict RFC 4122 UUID — the gateway rejects other shapes with
+`Invalid UUID at "threadId"`). If the CLI added a new required field, add it
+to `staticConfig()` / the body in `stream.ts`.
 
 ### Wrong message shape
 

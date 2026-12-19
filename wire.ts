@@ -13,7 +13,7 @@
  */
 
 export type WireTextPart = { type: "text"; text: string };
-export type WireImagePart = { type: "image"; image: string; mediaType?: string };
+export type WireImagePart = { type: "image"; image: string; mimeType: string };
 export type WireReasoningPart = { type: "reasoning"; text: string };
 export type WireToolCallPart = {
 	type: "tool-call";
@@ -48,7 +48,7 @@ export type GenerateRequest = {
 		gitStatus: string;
 		recentCommits: unknown[];
 	};
-	memory: string;
+	memory: null;
 	taste: null;
 	skills: null;
 	permissionMode: string;

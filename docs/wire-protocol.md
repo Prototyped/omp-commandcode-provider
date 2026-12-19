@@ -137,18 +137,24 @@ traceparent: 00-<trace-id>-<span-id>-01
 ```
 
 `x-cli-surface` reports the client surface (`cli`, `rpc`, or `acp`) and is
-optional. The telemetry headers (`traceparent` on requests,
-`x-cmd-span-receipt` on responses) belong to the CLI's tracing pipeline and
-are not part of the model conversation.
+optional. The CLI's `buildCommandAuthHeaders` also emits
+`x-cli-surface-version` when a surface version is set and
+`x-cmd-moat-credits: 1` when MOAT credits-first is enabled; standard `cli`,
+`rpc`, and `acp` surfaces do not set a surface version. Both headers are
+optional, and the extension omits them (it uses the standard `cli` surface and
+does not enable MOAT credits-first). Telemetry headers (`traceparent` on
+requests, `x-cmd-span-receipt` on responses) belong to the CLI's tracing
+pipeline and are not part of the model conversation.
 
 The body's `threadId` is a stable per-conversation UUID: it keys the
 gateway's session state and prompt-cache affinity, so it must not change
 mid-conversation. The gateway validates it as a strict RFC 4122 UUID. The
-CLI's is its session's `crypto.randomUUID()` — fresh per CLI session.
-Divergence (extension): the value is the harness `sessionId` when it is
-UUID-shaped, else a deterministic UUID derived from the working directory,
+CLI's is its session's `crypto.randomUUID()` — fresh per CLI session; the CLI
+also sends it in an optional `x-session-id` header, which the gateway does not
+require. Divergence (extension): the value is the harness `sessionId` when it
+is UUID-shaped, else a deterministic UUID derived from the working directory,
 system prompt, and opening user message, so the same conversation keeps one
-id across harness restarts.
+id across harness restarts; the extension sends the body field only.
 
 Body:
 
@@ -165,7 +171,7 @@ Body:
 		"gitStatus": "",
 		"recentCommits": []
 	},
-	"memory": "", // string (NOT object — empty string is fine)
+	"memory": null, // CLI sends null; the gateway also accepts a string
 	"taste": null,
 	"skills": null,
 	"permissionMode": "standard",
@@ -192,6 +198,10 @@ The CLI also sends top-level `mode` (a use-mode string such as
 side-requests), and `subagent` (the driving subagent's identity on subagent
 turns); all are optional — the gateway accepts the body without them, which is
 what the extension sends.
+
+`max_tokens` defaults to 64000 when no value is requested. The CLI's
+`replyReserve` clamps that request to the catalog's `maxOutputTokens`; the
+gateway separately rejects values above 200000.
 
 `params.reasoning_effort` (snake_case) is the per-turn effort selection. The
 CLI sends the user's pick verbatim and only picks it from the catalog's
@@ -222,11 +232,12 @@ The values are not load-bearing for routing — the gateway just splices them
 into the system-prompt preamble. Neutral defaults (empty strings / arrays /
 `isGitRepo:false`) work fine, which is what the sample envelope above sends.
 
-### `params.system` must be a string
+### `params.system` accepts a string or object array
 
 The schema for `params.system` is a union of a plain string and an array of
-objects; an array of strings is rejected by both branches (observed 400,
-2026-10-31):
+objects. The CLI's `toWireSystem` emits text objects, adds `\n` after each
+section except the last, and includes optional `cache_control`; an array of
+strings is rejected by both branches (observed 400, 2026-10-31):
 
 ```
 Validation error: Invalid input: expected string, received array at "params.system"
@@ -234,8 +245,8 @@ or Invalid input: expected object, received string at "params.system[0]"
 ```
 
 Divergence (extension): the harness's system prompt arrives as parts
-(`Context.systemPrompt` is `string[]`), so it is joined with `\n\n` into the
-single string the wire requires before sending.
+(`Context.systemPrompt` is `string[]`), so it is joined with `\n\n` into a
+single string; the gateway accepts either form (live-verified 2026-12-19).
 
 ### Messages use the Vercel AI SDK `ModelMessage` schema
 
@@ -252,7 +263,7 @@ The three message roles:
 // user
 { "role": "user", "content": [
   { "type": "text", "text": "…" },
-  { "type": "image", "image": "data:image/png;base64,…", "mediaType": "image/png" }
+  { "type": "image", "image": "data:image/png;base64,…", "mimeType": "image/png" }
 ]}
 
 // assistant (reasoning + text + tool calls)
@@ -277,6 +288,10 @@ The three message roles:
   every turn regardless.
 - Tool result `output` is `{ "type": "text", "value": "…" }` (or
   `{ "type": "error-text", "value": "…" }`), **not** a raw string.
+- Multiple text parts in one tool result are joined with `\n`, matching the
+  CLI's `toWireToolOutput`.
+- The deferred `tool_search` name is rewritten to `search_tools` in assistant
+  calls and their results, matching `toWireToolName`.
 - `toolCallId` / `toolName` (camelCase, hyphen in `tool-call` / `tool-result`),
   not Anthropic's `tool_use` / `tool_use_id` / `id`.
 - Consecutive tool results merge into one `role:"tool"` message. Every
@@ -295,15 +310,15 @@ The three message roles:
   one carrying every result of that assistant turn).
 - Divergence (extension): for a model whose catalog `inputModalities` lack
   `"image"` (the harness default for user-configured entries is text-only —
-  see the hidden-row note above), image payloads are not sent at all. Only
-  the _latest_ image-bearing message keeps a stand-in — the image block
-  becomes the text part `<attached_image index="N" mediaType="M" />` (N is
-  the block's position in that message's content) — and an image-only older
-  message is replaced with
+  see the hidden-row note above), image payloads are not sent at all. The
+  _latest_ image-bearing message keeps the CLI's 1-based
+  `<attached_image index="N">` marker, which explains how to call a vision
+  tool with `image_index=N`; an image-only older message becomes
   `[image omitted: the active model is text-only]` so the history never
-  contains an empty turn. Image blocks on tool results follow the same rule:
-  their follow-on `role:"user"` message carries the placeholder (latest) or
-  the omission marker (older) instead of `image` parts.
+  contains an empty turn. Image blocks on tool results follow the same rule
+  after the complete `role:"tool"` message: their follow-on `role:"user"`
+  message carries the placeholder (latest) or the omission marker (older)
+  instead of `image` parts.
 
 ### Tools
 

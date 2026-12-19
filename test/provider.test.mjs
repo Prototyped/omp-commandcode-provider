@@ -647,7 +647,7 @@ test("request body is the full /v1/generate envelope", async () => {
 		"taste",
 		"threadId",
 	]);
-	assert.equal(body.memory, "");
+	assert.equal(body.memory, null);
 	assert.equal(body.taste, null);
 	assert.equal(body.skills, null);
 	assert.equal(body.permissionMode, "standard");
@@ -1346,7 +1346,7 @@ test("convertMessages moves tool-result image blocks into their own user message
 	assert.equal(out[3].content.length, 1);
 	assert.equal(out[3].content[0].type, "image");
 	assert.equal(out[3].content[0].image, "data:image/png;base64,AAA=");
-	assert.equal(out[3].content[0].mediaType, "image/png");
+	assert.equal(out[3].content[0].mimeType, "image/png");
 });
 
 test("convertMessages stripsImages: only the latest image message survives, as a placeholder", () => {
@@ -1370,10 +1370,12 @@ test("convertMessages stripsImages: only the latest image message survives, as a
 	);
 	// Older image-bearing message: image dropped, text kept.
 	assert.deepEqual(out[0].content, [{ type: "text", text: "first" }]);
-	// The latest image-bearing message: placeholder (index counts that message's
-	// content, mediaType preserved for context).
+	// The latest image-bearing message keeps a CLI-style, 1-based placeholder.
 	assert.deepEqual(out[1].content, [
-		{ type: "text", text: `<attached_image index="0" mediaType="image/jpeg" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 	// A text-only message is untouched (string content normalizes to parts).
 	assert.deepEqual(out[2].content, [{ type: "text", text: "and a text-only message" }]);
@@ -1399,7 +1401,10 @@ test("convertMessages stripsImages: an older image-only message is replaced with
 	]);
 	assert.deepEqual(out[1].content, [
 		{ type: "text", text: "newer" },
-		{ type: "text", text: `<attached_image index="1" mediaType="image/png" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 });
 
@@ -1430,7 +1435,10 @@ test("convertMessages stripsImages: tool-result images follow the same rules", (
 	assert.equal(out[2].content.length, 1);
 	assert.equal(out[2].content[0].output.value, "img");
 	assert.deepEqual(out[3].content, [
-		{ type: "text", text: `<attached_image index="0" mediaType="image/png" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 
 	// An earlier tool-result image is replaced with the omission marker inside
@@ -1480,7 +1488,10 @@ test("convertMessages stripsImages: tool-result images follow the same rules", (
 	]);
 	assert.deepEqual(out2[3].content, [
 		{ type: "text", text: "[image omitted: the active model is text-only]" },
-		{ type: "text", text: `<attached_image index="0" mediaType="image/png" />` },
+		{
+			type: "text",
+			text: `<attached_image index="1">\nAn image is attached here. You cannot view it directly. If a vision tool is available, call it with image_index=1 to read the image; otherwise tell the user you cannot see images.\n</attached_image>`,
+		},
 	]);
 });
 
@@ -1521,7 +1532,7 @@ test("convertMessages keeps every tool result in the tool message before the ima
 		["c1", "c2"],
 	);
 	assert.deepEqual(out[3].content, [
-		{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" },
+		{ type: "image", image: "data:image/png;base64,AA==", mimeType: "image/png" },
 	]);
 });
 
@@ -1548,7 +1559,7 @@ test("the wire validator rejects tool results split by a user message", () => {
 		{ role: "tool", content: [r1] },
 		{
 			role: "user",
-			content: [{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" }],
+			content: [{ type: "image", image: "data:image/png;base64,AA==", mimeType: "image/png" }],
 		},
 		{ role: "tool", content: [r2] },
 	];
@@ -1565,7 +1576,7 @@ test("the wire validator rejects tool results split by a user message", () => {
 			{ role: "tool", content: [r1, r2] },
 			{
 				role: "user",
-				content: [{ type: "image", image: "data:image/png;base64,AA==", mediaType: "image/png" }],
+				content: [{ type: "image", image: "data:image/png;base64,AA==", mimeType: "image/png" }],
 			},
 		]),
 		[],
@@ -1661,7 +1672,7 @@ test("convertMessages maps a full conversation: strings, images, tool calls, err
 			content: [
 				{ type: "thinking", thinking: "hmm" },
 				{ type: "text", text: "let me" },
-				{ type: "toolCall", id: "tc1", name: "a", arguments: { x: 1 } },
+				{ type: "toolCall", id: "tc1", name: "tool_search", arguments: { x: 1 } },
 				{ type: "toolCall", id: "tc2", name: "b", arguments: { y: 2 } },
 			],
 		},
@@ -1677,7 +1688,10 @@ test("convertMessages maps a full conversation: strings, images, tool calls, err
 			toolCallId: "tc2",
 			toolName: "b",
 			isError: false,
-			content: [{ type: "text", text: "ok" }],
+			content: [
+				{ type: "text", text: "ok" },
+				{ type: "text", text: "done" },
+			],
 		},
 		{ role: "user", content: [] },
 	]);
@@ -1688,7 +1702,7 @@ test("convertMessages maps a full conversation: strings, images, tool calls, err
 	);
 	assert.deepEqual(out[1].content, [
 		{ type: "text", text: "look" },
-		{ type: "image", image: "data:image/png;base64,B0C0=", mediaType: "image/png" },
+		{ type: "image", image: "data:image/png;base64,B0C0=", mimeType: "image/png" },
 	]);
 	// Prior reasoning rides back as a reasoning part (the CLI does the same;
 	// the gateway 400s stateful reasoning models without it); the toolName
@@ -1696,13 +1710,19 @@ test("convertMessages maps a full conversation: strings, images, tool calls, err
 	assert.deepEqual(out[2].content, [
 		{ type: "reasoning", text: "hmm" },
 		{ type: "text", text: "let me" },
-		{ type: "tool-call", toolCallId: "tc1", toolName: "a", input: { x: 1 } },
+		{ type: "tool-call", toolCallId: "tc1", toolName: "search_tools", input: { x: 1 } },
 		{ type: "tool-call", toolCallId: "tc2", toolName: "b", input: { y: 2 } },
 	]);
-	// Consecutive tool results merge into one tool message.
+	// Consecutive tool results merge into one tool message; text parts join
+	// with newlines and the deferred search tool keeps its canonical name.
 	assert.deepEqual(out[3].content, [
-		{ type: "tool-result", toolCallId: "tc1", toolName: "a", output: { type: "error-text", value: "boom" } },
-		{ type: "tool-result", toolCallId: "tc2", toolName: "b", output: { type: "text", value: "ok" } },
+		{
+			type: "tool-result",
+			toolCallId: "tc1",
+			toolName: "search_tools",
+			output: { type: "error-text", value: "boom" },
+		},
+		{ type: "tool-result", toolCallId: "tc2", toolName: "b", output: { type: "text", value: "ok\ndone" } },
 	]);
 });
 

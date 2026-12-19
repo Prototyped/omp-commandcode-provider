@@ -16,7 +16,14 @@ import type {
 	SimpleStreamOptions,
 } from "@oh-my-pi/pi-ai";
 import { createAssistantMessageEventStream } from "@oh-my-pi/pi-ai";
-import { BASE_URL, COMMAND_CODE_VERSION, ENDPOINT, PROVIDER_ID } from "./constants.ts";
+import {
+	BASE_URL,
+	COMMAND_CODE_VERSION,
+	DEFAULT_OUTPUT_TOKENS,
+	ENDPOINT,
+	MAX_OUTPUT_TOKENS_CAP,
+	PROVIDER_ID,
+} from "./constants.ts";
 import { getCatalogModelById } from "./discovery.ts";
 import { convertMessages } from "./messages.ts";
 import { deriveSessionId, systemPromptText } from "./session.ts";
@@ -240,9 +247,17 @@ function requestBody(
 	const messages = convertMessages(context.messages, textOnly);
 	assertModelMessages(messages);
 
+	// The CLI's `replyReserve` defaults to 64k and clamps to the catalog cap;
+	// the gateway separately rejects values above its 200k ceiling.
+	const maxTokens = Math.min(
+		options?.maxTokens ?? DEFAULT_OUTPUT_TOKENS,
+		model.maxTokens ?? MAX_OUTPUT_TOKENS_CAP,
+		MAX_OUTPUT_TOKENS_CAP,
+	);
+
 	return {
 		config: staticConfig(),
-		memory: "",
+		memory: null,
 		taste: null,
 		skills: null,
 		permissionMode: "standard",
@@ -251,7 +266,7 @@ function requestBody(
 			system: systemPromptText(context.systemPrompt),
 			messages,
 			tools,
-			max_tokens: options?.maxTokens ?? model.maxTokens ?? 8192,
+			max_tokens: maxTokens,
 			...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
 			...(reasoningEffort !== undefined ? { reasoning_effort: reasoningEffort } : {}),
 			stream: true,
