@@ -69,6 +69,10 @@ signal: the router serves the identical catalog body whatever
 `x-command-code-version` says, and it has no version endpoint
 (`GET /versions` and `GET /v1/versions` are 404).
 
+The pinned CLI also exposes `POST /v1/ads` for sponsored-ad UI context and
+`/v1/wrapped` + `/v1/wrapped/public` for the Wrapped UI; neither is part of
+model generation, and the extension does not call them.
+
 The CLI addresses the protocol under `/v1`; the gateway still answers
 the older `/alpha/*` spellings identically (live-verified 2026-12-07).
 
@@ -130,6 +134,7 @@ User-Agent: cli
 x-cli-environment: production
 x-cli-surface: cli
 x-command-code-version: <COMMAND_CODE_VERSION from constants.ts>
+x-session-id: <same UUID as threadId>
 # Optional when CMD_ZDR=1:
 x-cmd-zdr: 1
 # Optional telemetry trace context:
@@ -149,12 +154,13 @@ pipeline and are not part of the model conversation.
 The body's `threadId` is a stable per-conversation UUID: it keys the
 gateway's session state and prompt-cache affinity, so it must not change
 mid-conversation. The gateway validates it as a strict RFC 4122 UUID. The
-CLI's is its session's `crypto.randomUUID()` — fresh per CLI session; the CLI
-also sends it in an optional `x-session-id` header, which the gateway does not
-require. Divergence (extension): the value is the harness `sessionId` when it
+The CLI's is its session's `crypto.randomUUID()` — fresh per CLI session; the
+CLI sends it in both the body and the `x-session-id` header. The gateway does
+not require the header; the extension mirrors `threadId` into `x-session-id`.
+Divergence (extension): the value is the harness `sessionId` when it
 is UUID-shaped, else a deterministic UUID derived from the working directory,
 system prompt, and opening user message, so the same conversation keeps one
-id across harness restarts; the extension sends the body field only.
+id across harness restarts; the extension sends that value in both fields.
 
 Body:
 
@@ -163,7 +169,7 @@ Body:
 	"config": {
 		"workingDir": "/path",
 		"date": "2026-05-28",
-		"environment": "linux-x64, Node.js v24.21.0",
+		"environment": "linux",
 		"structure": [],
 		"isGitRepo": false,
 		"currentBranch": "",
@@ -403,6 +409,11 @@ isRetryable }` (all optional), or a top-level `message`. A truncated stream
 `finishReason` observed values: `"stop"`, `"length"`, `"tool-calls"`.
 Current streams commonly contain both `finish-step` and `finish`; consumers
 must emit one terminal result and reject EOF if neither event arrives.
+
+A `rawFinishReason` of `"pause_turn"` is not a completed turn: the CLI
+re-requests the identical body (same `threadId`), accumulating content and
+usage across attempts, up to 5 retries (6 attempts). A consumer that stops
+at the first `pause_turn` truncates the turn.
 
 ### Usage shape (in `finish-step`)
 

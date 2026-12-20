@@ -164,6 +164,62 @@ test("CMD_ZDR enables the strict zero-retention header", async () => {
 	}
 });
 
+test("pause_turn re-requests the same turn and merges the continuation", async () => {
+	let generateCalls = 0;
+	const threadIds = [];
+	mockFetch(async (url, init) => {
+		if (!String(url).endsWith("/v1/generate")) return new Response("{}", { status: 200 });
+		generateCalls++;
+		threadIds.push(JSON.parse(init.body).threadId);
+		return generateCalls === 1
+			? ndjsonResponse([
+					'{"type":"text-start","id":"txt-0"}',
+					'{"type":"text-delta","id":"txt-0","text":"Hello "}',
+					'{"type":"text-end","id":"txt-0"}',
+					'{"type":"finish","finishReason":"stop","rawFinishReason":"pause_turn","totalUsage":{"inputTokens":10,"outputTokens":2,"totalTokens":12}}',
+				])
+			: ndjsonResponse([
+					'{"type":"text-start","id":"txt-0"}',
+					'{"type":"text-delta","id":"txt-0","text":"world"}',
+					'{"type":"text-end","id":"txt-0"}',
+					'{"type":"finish","finishReason":"stop","totalUsage":{"inputTokens":4,"outputTokens":1,"totalTokens":5}}',
+				]);
+	});
+
+	const events = await collect(
+		provider.streamSimple(model, { systemPrompt: "", messages: [], tools: [] }, { apiKey: "user_test" }),
+	);
+
+	assert.equal(generateCalls, 2);
+	assert.equal(threadIds[0], threadIds[1]);
+	assert.equal(events.at(-1).type, "done");
+	assert.deepEqual(
+		events.at(-1).message.content.map((block) => block.text),
+		["Hello ", "world"],
+	);
+	assert.equal(events.at(-1).message.usage.input, 14);
+	assert.equal(events.at(-1).message.usage.output, 3);
+	assert.equal(events.at(-1).message.usage.totalTokens, 17);
+});
+
+test("pause_turn continuation is capped at five retries", async () => {
+	let generateCalls = 0;
+	mockFetch(async (url) => {
+		if (!String(url).endsWith("/v1/generate")) return new Response("{}", { status: 200 });
+		generateCalls++;
+		return ndjsonResponse([
+			'{"type":"finish","finishReason":"stop","rawFinishReason":"pause_turn","totalUsage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}',
+		]);
+	});
+
+	const events = await collect(
+		provider.streamSimple(model, { systemPrompt: "", messages: [], tools: [] }, { apiKey: "user_test" }),
+	);
+
+	assert.equal(generateCalls, 6);
+	assert.equal(events.at(-1).type, "done");
+});
+
 // ---- Stream — content blocks ---------------------------------------------------
 
 test("text block streams start/delta/end into one accumulated text block", async () => {
@@ -652,16 +708,17 @@ test("request body is the full /v1/generate envelope", async () => {
 	assert.equal(body.skills, null);
 	assert.equal(body.permissionMode, "standard");
 	assert.equal(body.threadId, sessionId);
-	assert.equal(headers["x-session-id"], undefined);
+	assert.equal(headers["x-session-id"], sessionId);
 	assert.equal(headers["x-cli-surface"], "cli");
 	assert.equal(headers.Authorization, "Bearer user_test");
 	assert.equal(headers["Content-Type"], "application/json");
-	assert.equal(headers.Accept, "application/x-ndjson");
+	assert.equal(headers.Accept, undefined);
 	assert.equal(headers["User-Agent"], "cli");
 	assert.equal(headers["x-cli-environment"], "production");
 
 	assert.equal(body.config.workingDir, process.cwd());
 	assert.equal(body.config.isGitRepo, false);
+	assert.equal(body.config.environment, process.platform);
 	assert.match(body.config.date, /^\d{4}-\d{2}-\d{2}$/);
 	assert.deepEqual(Object.keys(body.config).sort(), [
 		"currentBranch",

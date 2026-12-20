@@ -29,6 +29,7 @@ import { convertMessages } from "./messages.ts";
 import { deriveSessionId, systemPromptText } from "./session.ts";
 import { assertModelMessages, type GenerateRequest } from "./wire.ts";
 
+const MAX_PAUSE_CONTINUATIONS = 5;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function stringifyUnknown(value: unknown): string {
@@ -114,7 +115,7 @@ function staticConfig(): GenerateRequest["config"] {
 	return {
 		workingDir: process.cwd(),
 		date: new Date().toISOString().slice(0, 10),
-		environment: `${process.platform}-${process.arch}, Node.js ${process.version}`,
+		environment: process.platform,
 		structure: [],
 		isGitRepo: false,
 		currentBranch: "",
@@ -144,15 +145,16 @@ function newAssistantMessage(model: Model<Api>): AssistantMessage {
 	};
 }
 
-function requestHeaders(apiKey: ApiKey): Record<string, string> {
+function requestHeaders(apiKey: ApiKey, sessionId: string): Record<string, string> {
 	return {
 		Authorization: `Bearer ${apiKey}`,
 		"Content-Type": "application/json",
-		Accept: "application/x-ndjson",
+		// The CLI sends no Accept header on /v1/generate.
 		"User-Agent": "cli",
 		"x-cli-environment": "production",
 		"x-cli-surface": "cli",
 		"x-command-code-version": COMMAND_CODE_VERSION,
+		"x-session-id": sessionId,
 		...(process.env.CMD_ZDR === "1" ? { "x-cmd-zdr": "1" } : {}),
 	};
 }
@@ -537,129 +539,169 @@ export function streamCommandCode(
 			const sessionId =
 				options?.sessionId && UUID_RE.test(options.sessionId) ? options.sessionId : deriveSessionId(context);
 
-			const response = await fetch(`${BASE_URL}${ENDPOINT}`, {
-				method: "POST",
-				headers: requestHeaders(apiKey),
-				body: JSON.stringify(requestBody(model, context, options, sessionId)),
-				signal: options?.signal,
-			});
-
-			if (!response.ok || !response.body) {
-				let detail = "";
-				try {
-					detail = await response.text();
-				} catch {}
-				throw new Error(`Command Code ${response.status}: ${detail || response.statusText}`);
-			}
-
-			const blocks = new BlockStreams(output, stream);
+			const body = requestBody(model, context, options, sessionId);
+			// The CLI re-requests the same body when the gateway finishes with
+			// `pause_turn`, accumulating content and usage across attempts
+			// (up to 5 retries); a paused attempt is not a completed turn.
+			const accumulated = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 };
 			let sawTerminalEvent = false;
-			// `cache-write-tokens` (top-level number) patches cacheWrite only when
-			// `finish` reported 0; `provider-metadata` supplies the Anthropic 1h
-			// cache-write split via providerMetadata.
-			let cacheWriteTokensPatch: number | undefined;
-			let cacheWrite1hTokens: number | undefined;
+			for (let attempt = 0; attempt <= MAX_PAUSE_CONTINUATIONS; attempt++) {
+				const response = await fetch(`${BASE_URL}${ENDPOINT}`, {
+					method: "POST",
+					headers: requestHeaders(apiKey, sessionId),
+					body: JSON.stringify(body),
+					signal: options?.signal,
+				});
 
-			for await (const event of ndjsonLines(response.body)) {
-				if (!event || typeof event !== "object") continue;
-				const gatewayEvent = event as GatewayEvent;
-				const type = gatewayEvent.type;
-				if (!type) continue;
+				if (!response.ok || !response.body) {
+					let detail = "";
+					try {
+						detail = await response.text();
+					} catch {}
+					throw new Error(`Command Code ${response.status}: ${detail || response.statusText}`);
+				}
 
-				switch (type) {
-					case "reasoning-start":
-						blocks.thinking.start(gatewayEvent.id);
-						break;
-					case "reasoning-delta":
-						blocks.thinking.delta(gatewayEvent.id, gatewayEvent.text ?? "");
-						break;
-					case "reasoning-end":
-						blocks.thinking.end(gatewayEvent.id);
-						break;
-					case "text-start":
-						blocks.text.start(gatewayEvent.id);
-						break;
-					case "text-delta":
-						blocks.text.delta(gatewayEvent.id, gatewayEvent.text ?? "");
-						break;
-					case "text-end":
-						blocks.text.end(gatewayEvent.id);
-						break;
-					case "tool-input-start": {
-						const id = toolEventId(gatewayEvent);
-						if (id) blocks.tools.start(id, toolEventName(gatewayEvent));
-						break;
-					}
-					case "tool-input-delta": {
-						const id = toolEventId(gatewayEvent);
-						if (id) blocks.tools.delta(id, gatewayEvent.delta ?? "");
-						break;
-					}
-					case "tool-input-end":
-					case "tool-call": {
-						const id = toolEventId(gatewayEvent);
-						if (id)
-							blocks.tools.end(id, toolEventName(gatewayEvent), gatewayEvent.input ?? gatewayEvent.args);
-						break;
-					}
-					case "finish-step":
-					case "finish": {
-						sawTerminalEvent = true;
-						const usage = gatewayEvent.usage ?? gatewayEvent.totalUsage;
-						if (usage) applyUsage(output.usage, usage);
-						output.stopReason = resolveStopReason(
-							gatewayEvent.finishReason ?? gatewayEvent.rawFinishReason,
-							blocks.sawToolCall(),
-						);
-						break;
-					}
-					case "cache-write-tokens": {
-						const n = gatewayEvent.cacheWriteTokens;
-						if (typeof n === "number" && Number.isFinite(n) && n >= 0) cacheWriteTokensPatch = n;
-						break;
-					}
-					case "provider-metadata": {
-						const anthropic = gatewayEvent.providerMetadata?.anthropic;
-						const n = anthropic?.usage?.cache_creation?.ephemeral_1h_input_tokens;
-						if (typeof n === "number" && Number.isFinite(n) && n >= 0) cacheWrite1hTokens = n;
-						break;
-					}
-					case "error": {
-						const err = gatewayEvent.error;
-						let detail: string;
-						if (err && typeof err === "object") {
-							const e = err as Record<string, unknown>;
-							const type = typeof e.type === "string" ? e.type : "error";
-							const message = typeof e.message === "string" ? e.message : stringifyUnknown(err);
-							const statusCode = typeof e.statusCode === "number" ? e.statusCode : undefined;
-							const isRetryable = typeof e.isRetryable === "boolean" ? e.isRetryable : undefined;
-							detail = `${type}: ${message}`;
-							if (statusCode !== undefined) detail += ` (status ${statusCode})`;
-							if (isRetryable !== undefined) detail += ` [retryable=${isRetryable}]`;
-						} else {
-							detail =
-								gatewayEvent.message ??
-								(gatewayEvent.error === undefined
-									? "Command Code stream error"
-									: stringifyUnknown(gatewayEvent.error));
+				const blocks = new BlockStreams(output, stream);
+				let attemptTerminal = false;
+				let paused = false;
+				// `applyUsage` assigns per-attempt values, so zero the usage
+				// before consuming; the post-attempt delta is then this
+				// attempt's own contribution to the accumulated total.
+				output.usage.input = 0;
+				output.usage.output = 0;
+				output.usage.cacheRead = 0;
+				output.usage.cacheWrite = 0;
+				output.usage.totalTokens = 0;
+				// `cache-write-tokens` (top-level number) patches cacheWrite only when
+				// `finish` reported 0; `provider-metadata` supplies the Anthropic 1h
+				// cache-write split via providerMetadata.
+				let cacheWriteTokensPatch: number | undefined;
+				let cacheWrite1hTokens: number | undefined;
+
+				for await (const event of ndjsonLines(response.body)) {
+					if (!event || typeof event !== "object") continue;
+					const gatewayEvent = event as GatewayEvent;
+					const type = gatewayEvent.type;
+					if (!type) continue;
+
+					switch (type) {
+						case "reasoning-start":
+							blocks.thinking.start(gatewayEvent.id);
+							break;
+						case "reasoning-delta":
+							blocks.thinking.delta(gatewayEvent.id, gatewayEvent.text ?? "");
+							break;
+						case "reasoning-end":
+							blocks.thinking.end(gatewayEvent.id);
+							break;
+						case "text-start":
+							blocks.text.start(gatewayEvent.id);
+							break;
+						case "text-delta":
+							blocks.text.delta(gatewayEvent.id, gatewayEvent.text ?? "");
+							break;
+						case "text-end":
+							blocks.text.end(gatewayEvent.id);
+							break;
+						case "tool-input-start": {
+							const id = toolEventId(gatewayEvent);
+							if (id) blocks.tools.start(id, toolEventName(gatewayEvent));
+							break;
 						}
-						throw new Error(`Command Code stream error: ${detail}`);
+						case "tool-input-delta": {
+							const id = toolEventId(gatewayEvent);
+							if (id) blocks.tools.delta(id, gatewayEvent.delta ?? "");
+							break;
+						}
+						case "tool-input-end":
+						case "tool-call": {
+							const id = toolEventId(gatewayEvent);
+							if (id)
+								blocks.tools.end(id, toolEventName(gatewayEvent), gatewayEvent.input ?? gatewayEvent.args);
+							break;
+						}
+						case "finish-step":
+						case "finish": {
+							attemptTerminal = true;
+							if ((gatewayEvent.rawFinishReason ?? gatewayEvent.finishReason) === "pause_turn") paused = true;
+							const usage = gatewayEvent.usage ?? gatewayEvent.totalUsage;
+							if (usage) applyUsage(output.usage, usage);
+							output.stopReason = resolveStopReason(
+								gatewayEvent.finishReason ?? gatewayEvent.rawFinishReason,
+								blocks.sawToolCall(),
+							);
+							break;
+						}
+						case "cache-write-tokens": {
+							const n = gatewayEvent.cacheWriteTokens;
+							if (typeof n === "number" && Number.isFinite(n) && n >= 0) cacheWriteTokensPatch = n;
+							break;
+						}
+						case "provider-metadata": {
+							const anthropic = gatewayEvent.providerMetadata?.anthropic;
+							const n = anthropic?.usage?.cache_creation?.ephemeral_1h_input_tokens;
+							if (typeof n === "number" && Number.isFinite(n) && n >= 0) cacheWrite1hTokens = n;
+							break;
+						}
+						case "error": {
+							const err = gatewayEvent.error;
+							let detail: string;
+							if (err && typeof err === "object") {
+								const e = err as Record<string, unknown>;
+								const type = typeof e.type === "string" ? e.type : "error";
+								const message = typeof e.message === "string" ? e.message : stringifyUnknown(err);
+								const statusCode = typeof e.statusCode === "number" ? e.statusCode : undefined;
+								const isRetryable = typeof e.isRetryable === "boolean" ? e.isRetryable : undefined;
+								detail = `${type}: ${message}`;
+								if (statusCode !== undefined) detail += ` (status ${statusCode})`;
+								if (isRetryable !== undefined) detail += ` [retryable=${isRetryable}]`;
+							} else {
+								detail =
+									gatewayEvent.message ??
+									(gatewayEvent.error === undefined
+										? "Command Code stream error"
+										: stringifyUnknown(gatewayEvent.error));
+							}
+							throw new Error(`Command Code stream error: ${detail}`);
+						}
 					}
 				}
+				// Fold this attempt's usage (with its cache patches) into the
+				// turn total; usage was zeroed before consuming, so the
+				// current values are this attempt's own contribution.
+				const delta = {
+					input: output.usage.input,
+					output: output.usage.output,
+					cacheRead: output.usage.cacheRead,
+					cacheWrite: output.usage.cacheWrite,
+					totalTokens: output.usage.totalTokens,
+				};
+				if (cacheWrite1hTokens !== undefined) {
+					// The 1h split is a subset of cacheWrite; keep them disjoint
+					// for pi's usage shape by folding 1h into cacheWrite.
+					const extra = Math.max(0, cacheWrite1hTokens - delta.cacheWrite);
+					delta.cacheWrite += extra;
+					delta.totalTokens += extra;
+				}
+				if (cacheWriteTokensPatch !== undefined && delta.cacheWrite === 0) {
+					delta.cacheWrite = cacheWriteTokensPatch;
+					delta.totalTokens += cacheWriteTokensPatch;
+				}
+				accumulated.input += delta.input;
+				accumulated.output += delta.output;
+				accumulated.cacheRead += delta.cacheRead;
+				accumulated.cacheWrite += delta.cacheWrite;
+				accumulated.totalTokens += delta.totalTokens;
+				sawTerminalEvent ||= attemptTerminal;
+				if (!paused) break;
 			}
 			// The session meter reads cost.total. The gateway reports no per-request
 			// USD on /v1/generate, so the cost is the catalog rate math.
-			if (cacheWrite1hTokens !== undefined) {
-				// The 1h split is a subset of cacheWrite; keep them disjoint for pi's
-				// usage shape by folding 1h into cacheWrite and pricing separately
-				// is unnecessary — catalog cacheWriteCost applies to both tiers.
-				output.usage.cacheWrite += Math.max(0, cacheWrite1hTokens - output.usage.cacheWrite);
-				output.usage.totalTokens += Math.max(0, cacheWrite1hTokens - output.usage.cacheWrite);
-			}
-			if (cacheWriteTokensPatch !== undefined && output.usage.cacheWrite === 0) {
-				output.usage.cacheWrite = cacheWriteTokensPatch;
-				output.usage.totalTokens += cacheWriteTokensPatch;
-			}
+			output.usage.input = accumulated.input;
+			output.usage.output = accumulated.output;
+			output.usage.cacheRead = accumulated.cacheRead;
+			output.usage.cacheWrite = accumulated.cacheWrite;
+			output.usage.totalTokens = accumulated.totalTokens;
 			output.usage.cost.total = computeCost(model, output.usage);
 			if (!sawTerminalEvent) {
 				throw new Error("Command Code stream ended before a terminal event");

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { functionNorm, keysInWindow } from "./lib/anchors.ts";
 import {
 	changelogBetween,
 	compareVersions,
@@ -81,31 +82,6 @@ function matchAll(source: string, pattern: RegExp): Set<string> {
 	return set;
 }
 
-function functionText(tokens: NormalizedToken[], name: string): string | null {
-	for (let i = 0; i < tokens.length - 2; i++) {
-		if (tokens[i].raw !== "function" || tokens[i + 1]?.raw !== name) continue;
-		let depth = 0;
-		let start = -1;
-		for (let j = i + 2; j < tokens.length; j++) {
-			const token = tokens[j];
-			if (token.kind !== "punct") continue;
-			if (token.raw === "{") {
-				if (start < 0) start = j;
-				depth++;
-			} else if (token.raw === "}") {
-				depth--;
-				if (start >= 0 && depth === 0) {
-					return tokens
-						.slice(i, j + 1)
-						.map((t) => t.norm)
-						.join("");
-				}
-			}
-		}
-	}
-	return null;
-}
-
 function embeddedCatalogVersion(source: string): string {
 	return /catalogVersion:"([0-9a-f]{64})"/.exec(source)?.[1] ?? "unknown";
 }
@@ -168,8 +144,8 @@ const newTokens = normalize(tokenize(newSource));
 
 console.log("\n== anchored functions ==");
 for (const name of ANCHORS) {
-	const before = functionText(oldTokens, name);
-	const after = functionText(newTokens, name);
+	const before = functionNorm(oldTokens, name);
+	const after = functionNorm(newTokens, name);
 	const status = before === null || after === null ? "MISSING" : before === after ? "IDENTICAL" : "DIFFERS";
 	if (status === "DIFFERS") wireFinding = true;
 	console.log(`${status.padEnd(9)} ${name}`);
@@ -177,16 +153,10 @@ for (const name of ANCHORS) {
 
 console.log("\n== call-site object keys ==");
 const KEY_WINDOWS: { label: string; anchors: string[]; before: number; after: number }[] = [
+	{ label: "generate body", anchors: ["body:{config:"], before: 40, after: 600 },
 	{ label: "catalog document", anchors: ["refreshAfterSeconds"], before: 600, after: 900 },
+	{ label: "reasoning effort", anchors: ["reasoning_effort:a"], before: 300, after: 300 },
 ];
-function keysInWindow(source: string, anchors: string[], before: number, after: number): Set<string> {
-	const index = anchors.reduce((found, anchor) => (found < 0 ? source.indexOf(anchor) : found), -1);
-	if (index < 0) return new Set();
-	const window = source.slice(Math.max(0, index - before), index + after);
-	const keys = new Set<string>();
-	for (const match of window.matchAll(/[,{]\s*([A-Za-z_$][\w$]*)\s*:/g)) keys.add(match[1]);
-	return keys;
-}
 for (const window of KEY_WINDOWS) {
 	const before = keysInWindow(oldSource, window.anchors, window.before, window.after);
 	const after = keysInWindow(newSource, window.anchors, window.before, window.after);

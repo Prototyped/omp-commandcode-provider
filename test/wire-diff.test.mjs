@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { functionNorm, keysInWindow } from "../scripts/lib/anchors.ts";
 import { diff, hunks } from "../scripts/lib/diff.ts";
 import { normalize, tokenize } from "../scripts/lib/tokenize.ts";
 
@@ -81,5 +82,34 @@ describe("diff", () => {
 		expect(hs).toHaveLength(2);
 		expect(hs[0].aStart).toBe(0);
 		expect(hs[1].bStart).toBe(18);
+	});
+});
+
+describe("anchors", () => {
+	test("functionNorm ignores minifier identifier renames", () => {
+		const a = "function evaluateModelAccess(e){if(e.x>0)return Fs;const n=Ls[e.id];return n}";
+		const b = "function evaluateModelAccess(q){if(q.x>0)return ss;const r=ns[q.id];return r}";
+		expect(functionNorm(normalize(tokenize(a)), "evaluateModelAccess")).toBe(
+			functionNorm(normalize(tokenize(b)), "evaluateModelAccess"),
+		);
+	});
+
+	test("functionNorm detects a body change and misses unknown names", () => {
+		const a = "function parseModel(e){return e.id}";
+		const b = "function parseModel(e){return e.id+1}";
+		expect(functionNorm(normalize(tokenize(a)), "parseModel")).not.toBe(
+			functionNorm(normalize(tokenize(b)), "parseModel"),
+		);
+		expect(functionNorm(normalize(tokenize(a)), "nope")).toBeNull();
+	});
+
+	test("keysInWindow finds the generate body keys", () => {
+		const src =
+			"postStream({route:oM,body:{config:u,memory:null,taste:null,skills:null,permissionMode:m,threadId:t,mode:n.mode,promptCache:n.promptCache,subagent:n.subagent,params:{model:n.model,messages:c,tools:d,system:n.system,max_tokens:64e3,stream:!0,...a?{reasoning_effort:a}:{}}}})";
+		const keys = keysInWindow(src, ["body:{config:"], 100, 1600);
+		expect(keys.has("memory")).toBe(true);
+		expect(keys.has("reasoning_effort")).toBe(true);
+		expect(keys.has("threadId")).toBe(true);
+		expect(keys.has("subagent")).toBe(true);
 	});
 });
