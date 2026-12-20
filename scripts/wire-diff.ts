@@ -48,7 +48,15 @@ const WIRE_CATEGORIES: Category[] = [
 	},
 ];
 
-const ANCHORS = ["parseModel", "evaluateModelAccess"];
+const ANCHORS = [
+	"parseModel",
+	"evaluateModelAccess",
+	"createModelClient",
+	"buildCommandAuthHeaders",
+	"buildServerConfig",
+	"toWireMessages",
+	"consumeStream",
+];
 
 function args(): Map<string, string> {
 	const map = new Map<string, string>();
@@ -73,7 +81,7 @@ function matchAll(source: string, pattern: RegExp): Set<string> {
 	return set;
 }
 
-function functionText(tokens: NormalizedToken[], source: string, name: string): string | null {
+function functionText(tokens: NormalizedToken[], name: string): string | null {
 	for (let i = 0; i < tokens.length - 2; i++) {
 		if (tokens[i].raw !== "function" || tokens[i + 1]?.raw !== name) continue;
 		let depth = 0;
@@ -86,7 +94,12 @@ function functionText(tokens: NormalizedToken[], source: string, name: string): 
 				depth++;
 			} else if (token.raw === "}") {
 				depth--;
-				if (start >= 0 && depth === 0) return source.slice(tokens[i].start, token.start + 1);
+				if (start >= 0 && depth === 0) {
+					return tokens
+						.slice(i, j + 1)
+						.map((t) => t.norm)
+						.join("");
+				}
 			}
 		}
 	}
@@ -155,8 +168,8 @@ const newTokens = normalize(tokenize(newSource));
 
 console.log("\n== anchored functions ==");
 for (const name of ANCHORS) {
-	const before = functionText(oldTokens, oldSource, name);
-	const after = functionText(newTokens, newSource, name);
+	const before = functionText(oldTokens, name);
+	const after = functionText(newTokens, name);
 	const status = before === null || after === null ? "MISSING" : before === after ? "IDENTICAL" : "DIFFERS";
 	if (status === "DIFFERS") wireFinding = true;
 	console.log(`${status.padEnd(9)} ${name}`);
@@ -164,9 +177,7 @@ for (const name of ANCHORS) {
 
 console.log("\n== call-site object keys ==");
 const KEY_WINDOWS: { label: string; anchors: string[]; before: number; after: number }[] = [
-	{ label: "generate body", anchors: ["/v1/generate", "/alpha/generate"], before: 800, after: 6000 },
 	{ label: "catalog document", anchors: ["refreshAfterSeconds"], before: 600, after: 900 },
-	{ label: "reasoning effort", anchors: ["reasoning_effort"], before: 300, after: 700 },
 ];
 function keysInWindow(source: string, anchors: string[], before: number, after: number): Set<string> {
 	const index = anchors.reduce((found, anchor) => (found < 0 ? source.indexOf(anchor) : found), -1);

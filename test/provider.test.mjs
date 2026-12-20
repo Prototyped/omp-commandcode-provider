@@ -1270,10 +1270,13 @@ test("fetchDynamicModels filters models above the account plan", async () => {
 				catalogRow({ id: "claude-opus-5", category: "premium", minimumPlan: "individual-provider" }),
 			]);
 		}
-		if (url === "https://api.commandcode.ai/v1/billing/subscriptions") {
+		if (url === "https://api.commandcode.ai/v1/whoami") {
+			return Response.json({ success: true, org: { id: "org_1" } });
+		}
+		if (url === "https://api.commandcode.ai/v1/billing/subscriptions?orgId=org_1") {
 			return Response.json({ success: true, data: { planId: "individual-go-v1", status: "active" } });
 		}
-		if (url === "https://api.commandcode.ai/v1/billing/credits") {
+		if (url === "https://api.commandcode.ai/v1/billing/credits?orgId=org_1") {
 			return Response.json({ credits: { monthlyCredits: 8.7, purchasedCredits: 0, freeCredits: 0 } });
 		}
 		throw new Error(`unexpected fetch: ${url}`);
@@ -1283,6 +1286,34 @@ test("fetchDynamicModels filters models above the account plan", async () => {
 	assert.deepEqual(
 		models.map((m) => m.id),
 		["deepseek/deepseek-v4-flash"],
+	);
+});
+
+test("an inactive subscription reports no plan, so gating fails open", async () => {
+	withAgentDir();
+	const catalog = () =>
+		catalogBody([
+			catalogRow(),
+			catalogRow({ id: "claude-opus-5", category: "premium", minimumPlan: "individual-provider" }),
+		]);
+	mockFetch(async (url) => {
+		if (url === "https://api.commandcode.ai/provider/v1/models?view=client") return catalog();
+		if (url === "https://api.commandcode.ai/v1/whoami") {
+			return Response.json({ success: true, org: null });
+		}
+		if (url === "https://api.commandcode.ai/v1/billing/subscriptions") {
+			return Response.json({ success: true, data: { planId: "individual-go-v1", status: "canceled" } });
+		}
+		if (url === "https://api.commandcode.ai/v1/billing/credits") {
+			return Response.json({ credits: { purchasedCredits: 0, freeCredits: 0 } });
+		}
+		throw new Error(`unexpected fetch: ${url}`);
+	});
+
+	const models = await provider.fetchDynamicModels("user_test");
+	assert.deepEqual(
+		models.map((m) => m.id),
+		["deepseek/deepseek-v4-flash", "claude-opus-5"],
 	);
 });
 

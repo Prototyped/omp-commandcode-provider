@@ -54,12 +54,12 @@ The CLI can also be pointed at `--local` (`http://localhost:9090`) and
 
 ### Other endpoints of the protocol
 
-| Path                                  | Purpose                                                                                             |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `GET /v1/whoami`                      | key validation, as the CLI's login does it: only a 401 rejects the key; 403 or unreachable keeps it |
-| `GET /provider/v1/models?view=client` | the CLI model catalog, fetched at startup (public — answers unauthenticated)                        |
-| `GET /v1/billing/subscriptions`       | the account plan (`data.planId`) plan gating filters against                                        |
-| `GET /v1/billing/credits`             | credit balances; purchased/free credits bypass the plan gate (see also `docs/caching.md`)           |
+| Path                                  | Purpose                                                                                              |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `GET /v1/whoami`                      | key validation (only a 401 rejects; 403 or unreachable keeps it) and `org.id` lookup for billing     |
+| `GET /provider/v1/models?view=client` | the CLI model catalog, fetched at startup (public — answers unauthenticated)                         |
+| `GET /v1/billing/subscriptions`       | org-scoped account plan (`data.planId`, only on active/trialing/past_due)                            |
+| `GET /v1/billing/credits`             | org-scoped credit balances; purchased/free credits bypass the plan gate (see also `docs/caching.md`) |
 
 The plain `GET /provider/v1/models` (no query) answers unauthenticated with a
 minimal OpenAI-style list (`id`, `name`, `context_length`,

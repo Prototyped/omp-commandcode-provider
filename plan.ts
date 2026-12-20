@@ -2,8 +2,9 @@
  * Plan access, ported from the CLI's `evaluateModelAccess`.
  *
  * The gateway 403s (`MODEL_NOT_IN_PLAN`) any model above the account's plan;
- * the CLI never offers those in the first place. It fetches
- * `/v1/billing/subscriptions` (planId) and `/v1/billing/credits`
+ * the CLI never offers those in the first place. It resolves the org via
+ * `/v1/whoami`, then fetches org-scoped `/v1/billing/subscriptions` (planId on
+ * an active/trialing/past_due subscription) and `/v1/billing/credits`
  * (purchasedCredits, freeCredits), then filters:
  *
  *   - purchased or free credits bypass the plan entirely;
@@ -16,7 +17,7 @@
  * must not empty the picker.
  */
 
-import { CREDITS_ENDPOINT, SUBSCRIPTIONS_ENDPOINT } from "./constants.ts";
+import { CREDITS_ENDPOINT, SUBSCRIPTIONS_ENDPOINT, WHOAMI_ENDPOINT } from "./constants.ts";
 
 const PLAN_RANK = [
 	"individual-go",
@@ -136,18 +137,32 @@ export type Billing = PlanAccessInput;
 
 /** Fetch the account's plan state; any failure yields fetchFailed (fail open). */
 export async function fetchBilling(apiKey: string, baseUrl: string): Promise<Billing> {
-	const [subs, credits] = await Promise.all([
-		fetchJson(`${baseUrl}${SUBSCRIPTIONS_ENDPOINT}`, apiKey, BILLING_TIMEOUT_MS),
-		fetchJson(`${baseUrl}${CREDITS_ENDPOINT}`, apiKey, BILLING_TIMEOUT_MS),
-	]);
-	if (subs === null || credits === null) {
+	const whoami = await fetchJson(`${baseUrl}${WHOAMI_ENDPOINT}`, apiKey, BILLING_TIMEOUT_MS);
+	if (whoami === null) {
 		return { planId: null, purchasedCredits: 0, freeCredits: 0, fetchFailed: true };
 	}
-	// shapes (2026-10-31): {success,data:{planId,…}} / {credits:{monthlyCredits,purchasedCredits,freeCredits,…}}
+	const org = isRecord(whoami.org) ? whoami.org : {};
+	const orgId = typeof org.id === "string" && org.id.length > 0 ? org.id : null;
+	const scoped = (endpoint: string) =>
+		orgId ? `${baseUrl}${endpoint}?orgId=${encodeURIComponent(orgId)}` : `${baseUrl}${endpoint}`;
+	const [subs, credits] = await Promise.all([
+		fetchJson(scoped(SUBSCRIPTIONS_ENDPOINT), apiKey, BILLING_TIMEOUT_MS),
+		fetchJson(scoped(CREDITS_ENDPOINT), apiKey, BILLING_TIMEOUT_MS),
+	]);
+	if (subs === null || credits === null || !isRecord(credits.credits)) {
+		return { planId: null, purchasedCredits: 0, freeCredits: 0, fetchFailed: true };
+	}
+	// shapes (2026-10-31): {success,data:{planId,status,…}} / {credits:{monthlyCredits,purchasedCredits,freeCredits,…}}
 	const subsData = isRecord(subs.data) ? subs.data : {};
-	const creditsObj = isRecord(credits.credits) ? credits.credits : {};
+	const creditsObj = credits.credits;
+	const planId =
+		subs.success === true &&
+		typeof subsData.planId === "string" &&
+		(subsData.status === "active" || subsData.status === "trialing" || subsData.status === "past_due")
+			? subsData.planId
+			: null;
 	return {
-		planId: typeof subsData.planId === "string" ? subsData.planId : null,
+		planId,
 		purchasedCredits: num(creditsObj.purchasedCredits),
 		freeCredits: num(creditsObj.freeCredits),
 		fetchFailed: false,
